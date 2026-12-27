@@ -1,651 +1,2407 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Wallet, Target, TrendingUp, Plus, LogOut, Loader2, DollarSign, Edit2 } from 'lucide-react';
+import {
+  LayoutDashboard,
+  ReceiptText,
+  CalendarClock,
+  Wallet,
+  CreditCard,
+  Banknote,
+  Target,
+  PiggyBank,
+  ShoppingBag,
+  Landmark,
+  Plus,
+  LogOut,
+  Eye,
+  EyeOff,
+  Pencil,
+  RotateCcw,
+  Search,
+  Check,
+  Clock,
+  AlertTriangle,
+  AlertCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  ArrowLeftRight,
+  ChevronRight,
+  Loader2,
+  Repeat,
+  Tags,
+  Trash2,
+} from 'lucide-react';
+import { apiRequest, clearAuthToken, getAuthToken } from '../api/client';
+import {
+  SUPPORTED_CURRENCIES,
+  formatDate,
+  formatMoney,
+  getOrdinalDay,
+  maskCardNumber,
+} from '../utils/format';
+import {
+  buildCategoryLookup,
+  filterVisibleCategories,
+  getCategoryIcon,
+  getCategoryScope,
+  getCategoryToneClass,
+} from '../utils/categories';
+import { ToastContainer, useToast } from '../components/Toast';
+import AccountModal from '../components/AccountModal';
+import TargetModal from '../components/TargetModal';
+import TransactionModal from '../components/TransactionModal';
+import RecurringModal from '../components/RecurringModal';
+import CategoryBadge from '../components/CategoryBadge';
+import CategoryModal from '../components/CategoryModal';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
+
+const HIDE_BALANCES_KEY = 'financeManager.hideBalances';
+
+const NAV_ITEMS = [
+  { id: 'overview', label: 'Overview', Icon: LayoutDashboard },
+  { id: 'transactions', label: 'Transactions', Icon: ReceiptText },
+  { id: 'categories', label: 'Categories', Icon: Tags },
+  { id: 'recurring', label: 'Monthly', Icon: CalendarClock },
+];
+
+const VIEW_META = {
+  overview: {
+    title: 'Financial Overview',
+    subtitle: 'Your actual balances, target allocations, and safe-to-spend total.',
+  },
+  transactions: {
+    title: 'Transactions',
+    subtitle: 'Full ledger history across all accounts and targets.',
+  },
+  categories: {
+    title: 'Categories',
+    subtitle: 'Organize spending and income with parent categories and subcategories.',
+  },
+  recurring: {
+    title: 'Monthly Rules',
+    subtitle: 'Review pending confirmations and manage scheduled bills or income.',
+  },
+};
+
+const TARGET_META = {
+  SAVING: { label: 'Savings', Icon: PiggyBank, iconClass: 'entity-icon-violet', badgeClass: 'badge-violet' },
+  PURCHASE: { label: 'Wishlist', Icon: ShoppingBag, iconClass: 'entity-icon-amber', badgeClass: 'badge-amber' },
+  DEBT: { label: 'Debt', Icon: Landmark, iconClass: 'entity-icon-rose', badgeClass: 'badge-rose' },
+};
+
+const TX_FILTER_OPTIONS = [
+  { value: 'ALL', label: 'All' },
+  { value: 'INCOME', label: 'Income' },
+  { value: 'EXPENSE', label: 'Expense' },
+  { value: 'TRANSFER', label: 'Transfer' },
+];
+
+function readHideBalancesPref() {
+  try {
+    return localStorage.getItem(HIDE_BALANCES_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function getTransactionDisplayMeta(tx, accountMap, targetMap) {
+  const sourceAcc = tx.SourceAccountID ? accountMap.get(tx.SourceAccountID) : null;
+  const destAcc = tx.DestinationAccountID ? accountMap.get(tx.DestinationAccountID) : null;
+  const target = tx.TargetID ? targetMap.get(tx.TargetID) : null;
+
+  const sourceName = sourceAcc?.Name || (tx.SourceAccountID ? `Account #${tx.SourceAccountID}` : '');
+  const destName = destAcc?.Name || (tx.DestinationAccountID ? `Account #${tx.DestinationAccountID}` : '');
+  const targetName = target?.Name || (tx.TargetID ? `Target #${tx.TargetID}` : '');
+
+  if (tx.Type === 'INCOME') {
+    return {
+      badgeLabel: 'Income',
+      badgeClass: 'badge-emerald',
+      BadgeIcon: ArrowDownLeft,
+      routeLabel: sourceName || 'Account deposit',
+      amountClass: 'text-emerald',
+      showSign: true,
+      signedAmount: Math.abs(Number(tx.Amount) || 0),
+    };
+  }
+
+  if (tx.Type === 'EXPENSE') {
+    return {
+      badgeLabel: 'Expense',
+      badgeClass: 'badge-rose',
+      BadgeIcon: ArrowUpRight,
+      routeLabel: sourceName || 'Account expense',
+      amountClass: 'text-rose',
+      showSign: true,
+      signedAmount: -Math.abs(Number(tx.Amount) || 0),
+    };
+  }
+
+  // TRANSFER — distinguish virtual target assignment vs account-to-account transfer
+  if (!tx.SourceAccountID && tx.TargetID) {
+    return {
+      badgeLabel: 'Assign',
+      badgeClass: 'badge-violet',
+      BadgeIcon: Target,
+      routeLabel: `Assign → ${targetName}`,
+      amountClass: 'text-violet',
+      showSign: false,
+      signedAmount: Math.abs(Number(tx.Amount) || 0),
+    };
+  }
+
+  if (tx.SourceAccountID && tx.DestinationAccountID) {
+    return {
+      badgeLabel: 'Transfer',
+      badgeClass: 'badge-sky',
+      BadgeIcon: ArrowLeftRight,
+      routeLabel: `${sourceName} → ${destName}`,
+      amountClass: 'text-secondary',
+      showSign: false,
+      signedAmount: Math.abs(Number(tx.Amount) || 0),
+    };
+  }
+
+  if (tx.SourceAccountID && tx.TargetID) {
+    return {
+      badgeLabel: 'Transfer',
+      badgeClass: 'badge-sky',
+      BadgeIcon: ArrowLeftRight,
+      routeLabel: `${sourceName} → ${targetName}`,
+      amountClass: 'text-secondary',
+      showSign: false,
+      signedAmount: Math.abs(Number(tx.Amount) || 0),
+    };
+  }
+
+  return {
+    badgeLabel: 'Transfer',
+    badgeClass: 'badge-neutral',
+    BadgeIcon: ArrowLeftRight,
+    routeLabel: sourceName || destName || targetName || 'Internal transfer',
+    amountClass: 'text-secondary',
+    showSign: false,
+    signedAmount: Math.abs(Number(tx.Amount) || 0),
+  };
+}
+
+function DashboardSkeleton() {
+  return (
+    <>
+      <div className="kpi-grid">
+        <div className="skeleton skeleton-card" style={{ height: 220 }} />
+        <div className="kpi-side-stack">
+          <div className="skeleton skeleton-card" style={{ height: 102 }} />
+          <div className="skeleton skeleton-card" style={{ height: 102 }} />
+        </div>
+      </div>
+      <div className="two-col-grid">
+        <div className="skeleton skeleton-card" style={{ height: 260 }} />
+        <div className="skeleton skeleton-card" style={{ height: 260 }} />
+      </div>
+      <div className="skeleton skeleton-card" style={{ height: 200 }} />
+    </>
+  );
+}
 
 export default function Dashboard() {
-  const [dashboardData, setDashboardData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [baseCurrency, setBaseCurrency] = useState('AZN');
-
-  // Form States
-  const [showAccountForm, setShowAccountForm] = useState(false);
-  const [showTargetForm, setShowTargetForm] = useState(false);
-  const [formName, setFormName] = useState('');
-  const [formAmount, setFormAmount] = useState('');
-  const [formCurrency, setFormCurrency] = useState('AZN');
-  const [formType, setFormType] = useState('CASH'); // CASH or CARD for accounts, SAVING or PURCHASE for targets
-  const [formCardNumber, setFormCardNumber] = useState('');
-  const [formNote, setFormNote] = useState('');
-  
-  // Transaction Form States
-  const [showTransactionForm, setShowTransactionForm] = useState(false);
-  const [transAmount, setTransAmount] = useState('');
-  const [transType, setTransType] = useState('EXPENSE');
-  const [transSource, setTransSource] = useState('');
-  const [transDest, setTransDest] = useState('');
-  const [transTarget, setTransTarget] = useState('');
-  const [transDesc, setTransDesc] = useState('');
-  
-  // History State
-  const [showHistory, setShowHistory] = useState(false);
-  const [transactions, setTransactions] = useState([]);
-  
-  // Recurring State
-  const [pendingRecurring, setPendingRecurring] = useState([]);
-  const [showRecurringManager, setShowRecurringManager] = useState(false);
-  const [editingItem, setEditingItem] = useState(null); // { type: 'account'|'target', ...item }
-
   const navigate = useNavigate();
+  const { toasts, success: toastSuccess, error: toastError, dismiss: dismissToast } = useToast();
 
-  const fetchDashboard = async () => {
-    setLoading(true);
+  const [activeView, setActiveView] = useState('overview');
+  const [baseCurrency, setBaseCurrency] = useState('AZN');
+  const [hideBalances, setHideBalances] = useState(readHideBalancesPref);
+
+  const [dashboardData, setDashboardData] = useState(null);
+  const [transactions, setTransactions] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [availableIcons, setAvailableIcons] = useState([]);
+  const [recurringRules, setRecurringRules] = useState([]);
+  const [pendingRecurring, setPendingRecurring] = useState([]);
+
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [refreshingCurrency, setRefreshingCurrency] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [confirmingIds, setConfirmingIds] = useState(() => new Set());
+  const [mutatingCategoryIds, setMutatingCategoryIds] = useState(() => new Set());
+
+  // Transactions filter state
+  const [txSearch, setTxSearch] = useState('');
+  const [txTypeFilter, setTxTypeFilter] = useState('ALL');
+  const [txCategoryFilter, setTxCategoryFilter] = useState('ALL');
+
+  // Categories view state
+  const [categoryTab, setCategoryTab] = useState('EXPENSE');
+  const [categoryScopeFilter, setCategoryScopeFilter] = useState('ALL');
+
+  // Modal states
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [editingAccount, setEditingAccount] = useState(null);
+
+  const [targetModalOpen, setTargetModalOpen] = useState(false);
+  const [editingTarget, setEditingTarget] = useState(null);
+
+  const [transactionModalOpen, setTransactionModalOpen] = useState(false);
+  const [transactionPreset, setTransactionPreset] = useState(null);
+
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState(null);
+  const [categoryInitialParent, setCategoryInitialParent] = useState(null);
+  const [categoryInitialName, setCategoryInitialName] = useState('');
+  const [categoryModalDefaultType, setCategoryModalDefaultType] = useState('EXPENSE');
+  const pendingCategoryCreatedRef = useRef(null);
+
+  const [deleteTargetCategory, setDeleteTargetCategory] = useState(null);
+  const [deletingCategory, setDeletingCategory] = useState(false);
+  const [deleteCategoryError, setDeleteCategoryError] = useState('');
+
+  const handleUnauthorized = useCallback(() => {
+    clearAuthToken();
+    navigate('/login', { replace: true });
+  }, [navigate]);
+
+  const loadDashboard = useCallback(
+    async (currency, { silent = false } = {}) => {
+      if (!silent) {
+        setRefreshingCurrency(true);
+      }
+      const data = await apiRequest(
+        `/api/v1/finance/dashboard?baseCurrency=${encodeURIComponent(currency)}`
+      );
+      setDashboardData(data);
+      setRefreshingCurrency(false);
+    },
+    []
+  );
+
+  const loadTransactions = useCallback(async () => {
+    const data = await apiRequest('/api/v1/finance/transactions');
+    setTransactions(Array.isArray(data) ? data : []);
+  }, []);
+
+  const loadCategories = useCallback(async () => {
+    const data = await apiRequest('/api/v1/finance/categories?includeHidden=true');
+    setCategories(Array.isArray(data) ? data : []);
+  }, []);
+
+  const loadCategoryIcons = useCallback(async () => {
     try {
-      const token = localStorage.getItem('authToken');
-      if (!token) {
-        navigate('/login');
+      const data = await apiRequest('/api/v1/finance/categories/icons');
+      setAvailableIcons(Array.isArray(data) ? data : []);
+    } catch (err) {
+      if (err.unauthorized) throw err;
+    }
+  }, []);
+
+  const loadRecurring = useCallback(async () => {
+    const [rules, pending] = await Promise.all([
+      apiRequest('/api/v1/finance/recurring'),
+      apiRequest('/api/v1/finance/recurring/pending'),
+    ]);
+    setRecurringRules(Array.isArray(rules) ? rules : []);
+    setPendingRecurring(Array.isArray(pending) ? pending : []);
+  }, []);
+
+  const loadAll = useCallback(
+    async (currency) => {
+      if (!getAuthToken()) {
+        navigate('/login', { replace: true });
         return;
       }
 
-      const res = await fetch(`/api/v1/finance/dashboard?baseCurrency=${baseCurrency}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      
-      setDashboardData(data);
-    } catch (err) {
-      setError(err.message);
-      if (err.message.includes('token') || err.message.includes('Unauthorized')) {
-        navigate('/login');
+      setLoadError('');
+      try {
+        await Promise.all([
+          loadDashboard(currency, { silent: true }),
+          loadTransactions(),
+          loadCategories(),
+          loadCategoryIcons(),
+          loadRecurring(),
+        ]);
+      } catch (err) {
+        if (err.unauthorized) {
+          handleUnauthorized();
+          return;
+        }
+        setLoadError(err.message || 'Unable to load your financial dashboard.');
+      } finally {
+        setInitialLoading(false);
+        setRefreshingCurrency(false);
       }
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [
+      navigate,
+      loadDashboard,
+      loadTransactions,
+      loadCategories,
+      loadCategoryIcons,
+      loadRecurring,
+      handleUnauthorized,
+    ]
+  );
 
   useEffect(() => {
-    fetchDashboard();
-  }, [baseCurrency]);
-
-  const fetchTransactions = async () => {
-    try {
-      const token = localStorage.getItem('authToken');
-      const res = await fetch(`/api/v1/finance/transactions`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (res.ok) setTransactions(data);
-    } catch (err) {
-      console.error("Failed to fetch transactions", err);
-    }
-  };
-
-  useEffect(() => {
-    if (showHistory) fetchTransactions();
-  }, [showHistory]);
-
-  const fetchPendingRecurring = async () => {
-    try {
-      const token = localStorage.getItem('authToken');
-      const res = await fetch(`/api/v1/finance/recurring/pending`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      const data = await res.json();
-      if (res.ok) setPendingRecurring(data);
-    } catch (err) {
-      console.error("Failed to fetch pending recurring", err);
-    }
-  };
-
-  useEffect(() => {
-    fetchPendingRecurring();
+    loadAll(baseCurrency);
+    // Only run full parallel hydration on initial mount; currency switches only re-fetch dashboard.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleConfirmRecurring = async (id) => {
-    try {
-      const token = localStorage.getItem('authToken');
-      const res = await fetch(`/api/v1/finance/recurring/confirm/${id}`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (!res.ok) throw new Error("Failed to confirm transaction");
-      
-      fetchPendingRecurring();
-      fetchDashboard();
-    } catch (err) {
-      alert(err.message);
-    }
+  const handleCurrencyChange = useCallback(
+    async (nextCurrency) => {
+      if (nextCurrency === baseCurrency) return;
+      setBaseCurrency(nextCurrency);
+      setLoadError('');
+      try {
+        await loadDashboard(nextCurrency);
+      } catch (err) {
+        setRefreshingCurrency(false);
+        if (err.unauthorized) {
+          handleUnauthorized();
+          return;
+        }
+        toastError(err.message || 'Failed to switch currency.');
+      }
+    },
+    [baseCurrency, loadDashboard, handleUnauthorized, toastError]
+  );
+
+  const toggleHideBalances = () => {
+    setHideBalances((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(HIDE_BALANCES_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('authToken');
-    navigate('/login');
+    clearAuthToken();
+    navigate('/login', { replace: true });
   };
 
-  const handleCreate = async (e, type) => {
-    e.preventDefault();
-    try {
-      const token = localStorage.getItem('authToken');
-      const endpoint = type === 'account' ? '/api/v1/finance/accounts' : '/api/v1/finance/targets';
-      const bodyPayload = type === 'account' 
-        ? { 
-            name: formName, 
-            balance: parseFloat(formAmount), 
-            currency: formCurrency,
-            type: formType,
-            cardNumber: formType === 'CARD' ? formCardNumber : null
-          }
-        : { 
-            name: formName, 
-            assignedAmount: parseFloat(formAmount), 
-            currency: formCurrency,
-            type: formType,
-            note: formNote || null
-          };
+  const handleConfirmRecurring = async (rule) => {
+    setConfirmingIds((prev) => {
+      const next = new Set(prev);
+      next.add(rule.ID);
+      return next;
+    });
 
-      const res = await fetch(`${endpoint}`, {
+    try {
+      await apiRequest(`/api/v1/finance/recurring/confirm/${rule.ID}`, {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(bodyPayload)
       });
-      
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-
-      // Reset forms and refresh data
-      setFormName('');
-      setFormAmount('');
-      setFormType('CASH');
-      setFormCardNumber('');
-      setFormNote('');
-      setShowAccountForm(false);
-      setShowTargetForm(false);
-      fetchDashboard();
+      toastSuccess(`Confirmed "${rule.Description || 'Monthly transaction'}".`);
+      await Promise.all([
+        loadDashboard(baseCurrency, { silent: true }),
+        loadTransactions(),
+        loadRecurring(),
+      ]);
     } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const handleUpdate = async (e) => {
-    e.preventDefault();
-    try {
-      const token = localStorage.getItem('authToken');
-      const endpoint = editingItem.type === 'account' 
-        ? `/api/v1/finance/accounts/${editingItem.ID}` 
-        : `/api/v1/finance/targets/${editingItem.ID}`;
-      
-      const bodyPayload = editingItem.type === 'account'
-        ? { name: formName, currency: formCurrency, type: formType, cardNumber: formType === 'CARD' ? formCardNumber : null }
-        : { name: formName, currency: formCurrency, type: formType, note: formNote || null };
-
-      const res = await fetch(endpoint, {
-        method: 'PATCH',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(bodyPayload)
-      });
-      
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || "Update failed");
+      if (err.unauthorized) {
+        handleUnauthorized();
+        return;
       }
-      
-      setEditingItem(null);
-      setFormName('');
-      setFormAmount('');
-      setFormCardNumber('');
-      setFormNote('');
-      fetchDashboard();
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const openEdit = (item, type) => {
-    setEditingItem({ ...item, type });
-    setFormName(item.Name);
-    setFormCurrency(item.Currency);
-    setFormType(item.Type);
-    if (type === 'account') {
-      setFormCardNumber(item.CardNumber || '');
-    } else {
-      setFormNote(item.Note || '');
-    }
-  };
-
-  const handleCreateTransaction = async (e) => {
-    e.preventDefault();
-    try {
-      const token = localStorage.getItem('authToken');
-      const bodyPayload = {
-        amount: parseFloat(transAmount),
-        currency: baseCurrency, // Use dashboard base currency for simplicity or add currency select
-        type: transType,
-        description: transDesc,
-        sourceAccountId: transSource ? parseInt(transSource) : null,
-        destinationAccountId: transDest ? parseInt(transDest) : null,
-        targetId: transTarget ? parseInt(transTarget) : null,
-      };
-
-      const res = await fetch(`/api/v1/finance/transactions`, {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(bodyPayload)
+      toastError(err.message || 'Failed to confirm monthly rule.');
+    } finally {
+      setConfirmingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(rule.ID);
+        return next;
       });
-      
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-
-      // Reset forms and refresh data
-      setTransAmount('');
-      setTransDesc('');
-      setTransSource('');
-      setTransDest('');
-      setTransTarget('');
-      setShowTransactionForm(false);
-      fetchDashboard();
-    } catch (err) {
-      alert(err.message);
     }
   };
 
-  if (loading) {
-    return <div className="auth-container" style={{height: '100vh', display: 'flex', justifyContent: 'center', alignItems: 'center'}}><Loader2 className="animate-spin" size={48} color="var(--primary)" /></div>;
-  }
+  const refreshAfterMutation = useCallback(
+    async (message, { refreshRecurring = false, refreshCategories = false } = {}) => {
+      if (message) toastSuccess(message);
+      try {
+        const tasks = [
+          loadDashboard(baseCurrency, { silent: true }),
+          loadTransactions(),
+        ];
+        if (refreshRecurring) {
+          tasks.push(loadRecurring());
+        }
+        if (refreshCategories) {
+          tasks.push(loadCategories());
+        }
+        await Promise.all(tasks);
+      } catch (err) {
+        if (err.unauthorized) {
+          handleUnauthorized();
+          return;
+        }
+        toastError(err.message || 'Data refreshed with an error.');
+      }
+    },
+    [
+      baseCurrency,
+      loadDashboard,
+      loadTransactions,
+      loadRecurring,
+      loadCategories,
+      handleUnauthorized,
+      toastSuccess,
+      toastError,
+    ]
+  );
 
-  if (error && !dashboardData) {
-    return (
-      <div className="auth-container" style={{height: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: '1rem'}}>
-        <div className="error-message">{error}</div>
-        <button onClick={fetchDashboard} className="btn-primary" style={{width: 'auto'}}>Retry</button>
-      </div>
-    );
-  }
+  // Derived collections & lookup maps
+  const accounts = useMemo(
+    () => (Array.isArray(dashboardData?.accounts) ? dashboardData.accounts : []),
+    [dashboardData]
+  );
+  const targets = useMemo(
+    () => (Array.isArray(dashboardData?.targets) ? dashboardData.targets : []),
+    [dashboardData]
+  );
 
-  if (!dashboardData) return null;
+  const accountMap = useMemo(() => {
+    const map = new Map();
+    accounts.forEach((acc) => map.set(acc.ID, acc));
+    return map;
+  }, [accounts]);
+
+  const targetMap = useMemo(() => {
+    const map = new Map();
+    targets.forEach((t) => map.set(t.ID, t));
+    return map;
+  }, [targets]);
+
+  const pendingIds = useMemo(() => {
+    const set = new Set();
+    pendingRecurring.forEach((item) => set.add(item.ID));
+    return set;
+  }, [pendingRecurring]);
+
+  const categoryLookup = useMemo(() => buildCategoryLookup(categories), [categories]);
+  const visibleCategories = useMemo(() => filterVisibleCategories(categories), [categories]);
+
+  const visibleExpenseCategories = useMemo(
+    () => visibleCategories.filter((cat) => cat && cat.Type === 'EXPENSE' && !cat.ParentID),
+    [visibleCategories]
+  );
+
+  const visibleIncomeCategories = useMemo(
+    () => visibleCategories.filter((cat) => cat && cat.Type === 'INCOME' && !cat.ParentID),
+    [visibleCategories]
+  );
+
+  const tabRawCategories = useMemo(
+    () => categories.filter((cat) => cat && cat.Type === categoryTab && !cat.ParentID),
+    [categories, categoryTab]
+  );
+
+  const hiddenCount = useMemo(() => {
+    let count = 0;
+    for (const group of tabRawCategories) {
+      if (group.IsHidden) count += 1;
+      if (Array.isArray(group.Subcategories)) {
+        for (const sub of group.Subcategories) {
+          if (sub?.IsHidden) count += 1;
+        }
+      }
+    }
+    return count;
+  }, [tabRawCategories]);
+
+  const effectiveScopeFilter =
+    categoryScopeFilter === 'HIDDEN' && hiddenCount === 0 ? 'ALL' : categoryScopeFilter;
+
+  const activeCategoryGroups = useMemo(() => {
+    if (effectiveScopeFilter === 'HIDDEN') {
+      return tabRawCategories
+        .filter(
+          (group) =>
+            Boolean(group.IsHidden) ||
+            (Array.isArray(group.Subcategories) &&
+              group.Subcategories.some((sub) => Boolean(sub?.IsHidden)))
+        )
+        .map((group) => ({
+          ...group,
+          Subcategories: Array.isArray(group.Subcategories)
+            ? group.IsHidden
+              ? group.Subcategories
+              : group.Subcategories.filter((sub) => Boolean(sub?.IsHidden))
+            : [],
+        }));
+    }
+
+    const visibleForTab = tabRawCategories
+      .filter((group) => !group.IsHidden)
+      .map((group) => ({
+        ...group,
+        Subcategories: Array.isArray(group.Subcategories)
+          ? group.Subcategories.filter((sub) => sub && !sub.IsHidden)
+          : [],
+      }));
+
+    if (effectiveScopeFilter === 'COMMON') {
+      return visibleForTab
+        .filter((group) => getCategoryScope(group) === 'COMMON')
+        .map((group) => ({
+          ...group,
+          Subcategories: group.Subcategories.filter(
+            (sub) => getCategoryScope(sub) === 'COMMON'
+          ),
+        }));
+    }
+
+    if (effectiveScopeFilter === 'PERSONAL') {
+      return visibleForTab
+        .map((group) => {
+          if (getCategoryScope(group) === 'PERSONAL') {
+            return group;
+          }
+          const personalSubs = group.Subcategories.filter(
+            (sub) => getCategoryScope(sub) === 'PERSONAL'
+          );
+          if (personalSubs.length === 0) return null;
+          return {
+            ...group,
+            Subcategories: personalSubs,
+          };
+        })
+        .filter(Boolean);
+    }
+
+    return visibleForTab;
+  }, [tabRawCategories, effectiveScopeFilter]);
+
+  const categoryTxCounts = useMemo(() => {
+    const counts = new Map();
+    const bump = (id) => {
+      if (id == null) return;
+      counts.set(id, (counts.get(id) || 0) + 1);
+    };
+
+    for (const tx of transactions) {
+      const catId = tx.CategoryID ?? tx.Category?.ID ?? null;
+      if (catId == null) continue;
+      bump(catId);
+      const entry = categoryLookup.get(catId);
+      const parentId = entry?.parent?.ID ?? tx.Category?.ParentID ?? tx.Category?.Parent?.ID ?? null;
+      if (parentId != null && parentId !== catId) {
+        bump(parentId);
+      }
+    }
+    return counts;
+  }, [transactions, categoryLookup]);
+
+  const categoryFilterMatchIds = useMemo(() => {
+    if (txCategoryFilter === 'ALL' || txCategoryFilter === 'NONE') return null;
+    const selectedId = Number(txCategoryFilter);
+    if (!Number.isFinite(selectedId)) return null;
+
+    const matchIds = new Set([selectedId]);
+    const parent = categories.find((cat) => Number(cat.ID) === selectedId);
+    if (parent && Array.isArray(parent.Subcategories)) {
+      parent.Subcategories.forEach((sub) => {
+        if (sub?.ID != null) matchIds.add(Number(sub.ID));
+      });
+    }
+    return matchIds;
+  }, [txCategoryFilter, categories]);
+
+  const activeSubcategoryCount = useMemo(
+    () =>
+      activeCategoryGroups.reduce(
+        (sum, group) => sum + (Array.isArray(group.Subcategories) ? group.Subcategories.length : 0),
+        0
+      ),
+    [activeCategoryGroups]
+  );
+
+  const totalActual = Number(dashboardData?.totalActualMoney) || 0;
+  const totalAssigned = Number(dashboardData?.totalAssignedTargets) || 0;
+  const availableMoney = Number(dashboardData?.availableMoney) || 0;
+  const isOverAllocated = availableMoney < 0;
+
+  const allocationPercent = useMemo(() => {
+    if (totalActual <= 0) {
+      return totalAssigned > 0 ? 100 : 0;
+    }
+    return Math.min(100, Math.max(0, (totalAssigned / totalActual) * 100));
+  }, [totalActual, totalAssigned]);
+
+  const rawAllocationRatio = useMemo(() => {
+    if (totalActual <= 0) return totalAssigned > 0 ? 100 : 0;
+    return Math.round((totalAssigned / totalActual) * 100);
+  }, [totalActual, totalAssigned]);
+
+  const enrichedTransactions = useMemo(
+    () =>
+      transactions.map((tx) => ({
+        tx,
+        meta: getTransactionDisplayMeta(tx, accountMap, targetMap),
+      })),
+    [transactions, accountMap, targetMap]
+  );
+
+  const filteredTransactions = useMemo(() => {
+    const query = txSearch.trim().toLowerCase();
+    return enrichedTransactions.filter(({ tx, meta }) => {
+      if (txTypeFilter !== 'ALL' && tx.Type !== txTypeFilter) return false;
+
+      const txCatId = tx.CategoryID ?? tx.Category?.ID ?? null;
+      if (txCategoryFilter === 'NONE' && txCatId != null) return false;
+      if (categoryFilterMatchIds && (txCatId == null || !categoryFilterMatchIds.has(Number(txCatId)))) {
+        return false;
+      }
+
+      if (!query) return true;
+      const catEntry = txCatId != null ? categoryLookup.get(txCatId) : null;
+      const haystack = [
+        tx.Description || '',
+        meta.routeLabel || '',
+        meta.badgeLabel || '',
+        tx.Currency || '',
+        catEntry?.label || tx.Category?.Name || '',
+        catEntry?.parent?.Name || tx.Category?.Parent?.Name || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    });
+  }, [enrichedTransactions, txSearch, txTypeFilter, txCategoryFilter, categoryFilterMatchIds, categoryLookup]);
+
+  const recentTransactions = useMemo(
+    () => enrichedTransactions.slice(0, 5),
+    [enrichedTransactions]
+  );
+
+  // Modal openers
+  const openCreateAccount = () => {
+    setEditingAccount(null);
+    setAccountModalOpen(true);
+  };
+
+  const openEditAccount = (account) => {
+    setEditingAccount(account);
+    setAccountModalOpen(true);
+  };
+
+  const openCreateTarget = () => {
+    setEditingTarget(null);
+    setTargetModalOpen(true);
+  };
+
+  const openEditTarget = (target) => {
+    setEditingTarget(target);
+    setTargetModalOpen(true);
+  };
+
+  const openNewTransaction = (preset = null) => {
+    setTransactionPreset(preset);
+    setTransactionModalOpen(true);
+  };
+
+  const openCreateCategory = (parent = null) => {
+    pendingCategoryCreatedRef.current = null;
+    setEditingCategory(null);
+    setCategoryInitialParent(parent);
+    setCategoryInitialName('');
+    setCategoryModalDefaultType(parent?.Type || categoryTab);
+    setCategoryModalOpen(true);
+  };
+
+  const openEditCategory = (category) => {
+    pendingCategoryCreatedRef.current = null;
+    setEditingCategory(category);
+    setCategoryInitialParent(null);
+    setCategoryInitialName('');
+    setCategoryModalDefaultType(category?.Type || categoryTab);
+    setCategoryModalOpen(true);
+  };
+
+  const handleRequestCreateCategory = useCallback(
+    ({ type, parent = null, initialName = '', onCreated = null } = {}) => {
+      pendingCategoryCreatedRef.current = onCreated;
+      setEditingCategory(null);
+      setCategoryInitialParent(parent);
+      setCategoryInitialName(initialName || '');
+      setCategoryModalDefaultType(type === 'INCOME' ? 'INCOME' : 'EXPENSE');
+      setCategoryModalOpen(true);
+    },
+    []
+  );
+
+  const handleCloseCategoryModal = useCallback(() => {
+    setCategoryModalOpen(false);
+    pendingCategoryCreatedRef.current = null;
+    setCategoryInitialName('');
+  }, []);
+
+  const isCategoryModalStacked = transactionModalOpen || recurringModalOpen;
+
+  const handleCategorySaved = useCallback(
+    async (savedCat, msg) => {
+      const onCreated = pendingCategoryCreatedRef.current;
+      pendingCategoryCreatedRef.current = null;
+
+      if (isCategoryModalStacked) {
+        if (msg) toastSuccess(msg);
+        try {
+          await loadCategories();
+          onCreated?.(savedCat);
+        } catch (err) {
+          if (err.unauthorized) {
+            handleUnauthorized();
+            return;
+          }
+          onCreated?.(savedCat);
+          toastError(err.message || 'Unable to refresh categories.');
+        }
+        return;
+      }
+
+      onCreated?.(savedCat);
+      await refreshAfterMutation(msg, {
+        refreshCategories: true,
+        refreshRecurring: true,
+      });
+    },
+    [
+      isCategoryModalStacked,
+      loadCategories,
+      refreshAfterMutation,
+      handleUnauthorized,
+      toastSuccess,
+      toastError,
+    ]
+  );
+
+  const handleResetCommonCategory = async (cat) => {
+    if (!cat?.ID) return;
+    setMutatingCategoryIds((prev) => {
+      const next = new Set(prev);
+      next.add(cat.ID);
+      return next;
+    });
+
+    try {
+      const updated = await apiRequest(`/api/v1/finance/categories/${cat.ID}`, {
+        method: 'PATCH',
+        body: { resetDefault: true },
+      });
+      await refreshAfterMutation(
+        `Restored "${updated?.Name || cat.DefaultName || cat.Name}" to default.`,
+        { refreshCategories: true, refreshRecurring: true }
+      );
+    } catch (err) {
+      if (err.unauthorized) {
+        handleUnauthorized();
+        return;
+      }
+      toastError(err.message || 'Unable to reset category.');
+    } finally {
+      setMutatingCategoryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cat.ID);
+        return next;
+      });
+    }
+  };
+
+  const handleRestoreHiddenCategory = async (cat) => {
+    if (!cat?.ID) return;
+    setMutatingCategoryIds((prev) => {
+      const next = new Set(prev);
+      next.add(cat.ID);
+      return next;
+    });
+
+    try {
+      await apiRequest(`/api/v1/finance/categories/${cat.ID}`, {
+        method: 'PATCH',
+        body: { isHidden: false },
+      });
+      await refreshAfterMutation(`Restored "${cat.Name}".`, {
+        refreshCategories: true,
+        refreshRecurring: true,
+      });
+    } catch (err) {
+      if (err.unauthorized) {
+        handleUnauthorized();
+        return;
+      }
+      toastError(err.message || 'Unable to restore category.');
+    } finally {
+      setMutatingCategoryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cat.ID);
+        return next;
+      });
+    }
+  };
+
+  const openDeleteCategory = (category) => {
+    setDeleteCategoryError('');
+    setDeleteTargetCategory(category);
+  };
+
+  const isDeletingCommonCategory =
+    Boolean(deleteTargetCategory) && getCategoryScope(deleteTargetCategory) === 'COMMON';
+
+  const handleConfirmDeleteCategory = async () => {
+    if (!deleteTargetCategory) return;
+    setDeletingCategory(true);
+    setDeleteCategoryError('');
+
+    const deletedName = deleteTargetCategory.Name || 'category';
+    const isCommonTarget = getCategoryScope(deleteTargetCategory) === 'COMMON';
+    const deletedIds = new Set([Number(deleteTargetCategory.ID)]);
+    if (Array.isArray(deleteTargetCategory.Subcategories)) {
+      deleteTargetCategory.Subcategories.forEach((sub) => {
+        if (sub?.ID != null) deletedIds.add(Number(sub.ID));
+      });
+    }
+
+    try {
+      const res = await apiRequest(`/api/v1/finance/categories/${deleteTargetCategory.ID}`, {
+        method: 'DELETE',
+      });
+      const wasHidden = res?.action === 'hidden' || isCommonTarget;
+
+      if (txCategoryFilter !== 'ALL' && txCategoryFilter !== 'NONE' && deletedIds.has(Number(txCategoryFilter))) {
+        setTxCategoryFilter('ALL');
+      }
+
+      setDeleteTargetCategory(null);
+      await refreshAfterMutation(
+        wasHidden ? `Hid "${deletedName}".` : `Deleted "${deletedName}".`,
+        {
+          refreshRecurring: true,
+          refreshCategories: true,
+        }
+      );
+    } catch (err) {
+      if (err.unauthorized) {
+        setDeleteTargetCategory(null);
+        handleUnauthorized();
+        return;
+      }
+      setDeleteCategoryError(
+        err.message || (isCommonTarget ? 'Unable to hide category.' : 'Unable to delete category.')
+      );
+    } finally {
+      setDeletingCategory(false);
+    }
+  };
+
+  const renderScopeTag = (cat) => {
+    const scope = getCategoryScope(cat);
+    if (scope === 'PERSONAL') {
+      return <span className="scope-tag scope-tag-personal">Personal</span>;
+    }
+    if (cat?.IsCustomized) {
+      return (
+        <span
+          className="scope-tag scope-tag-custom"
+          title={cat.DefaultName ? `Default: ${cat.DefaultName}` : ''}
+        >
+          Customized
+        </span>
+      );
+    }
+    return <span className="scope-tag scope-tag-common">Common</span>;
+  };
+
+  const currentViewMeta = VIEW_META[activeView] || VIEW_META.overview;
 
   return (
-    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', padding: '1rem 2rem', maxWidth: '1400px', margin: '0 auto', boxSizing: 'border-box' }}>
-      
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexShrink: 0 }}>
-        <h1 style={{ fontSize: '2rem', fontWeight: 'bold', margin: 0 }}>Finance Overview</h1>
-        
-        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
-          <select 
-            value={baseCurrency} 
-            onChange={(e) => setBaseCurrency(e.target.value)}
-            className="form-input"
-            style={{ width: '100px', padding: '0.4rem 0.8rem', margin: 0 }}
+    <div className="app-shell">
+      {/* Desktop Left Sidebar */}
+      <aside className="app-sidebar" aria-label="Primary navigation">
+        <div className="brand-lockup">
+          <span className="brand-mark" aria-hidden="true">
+            <Wallet size={18} />
+          </span>
+          <div className="brand-text">
+            <span className="brand-title">Finance Manager</span>
+            <span className="brand-subtitle">Actual vs. Available</span>
+          </div>
+        </div>
+
+        <nav className="nav-list">
+          {NAV_ITEMS.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className={`nav-item ${activeView === id ? 'active' : ''}`}
+              onClick={() => setActiveView(id)}
+              aria-current={activeView === id ? 'page' : undefined}
+            >
+              <Icon size={18} />
+              <span>{label}</span>
+              {id === 'recurring' && pendingRecurring.length > 0 && (
+                <span className="nav-badge" aria-label={`${pendingRecurring.length} pending`}>
+                  {pendingRecurring.length}
+                </span>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="btn btn-primary btn-block"
+            onClick={() => openNewTransaction(null)}
           >
-            <option value="AZN">AZN</option>
-            <option value="USD">USD</option>
-            <option value="EUR">EUR</option>
-          </select>
-          <button onClick={() => setShowTransactionForm(true)} className="btn-primary" style={{ margin: 0, padding: '0.4rem 1rem' }}>
-            Add Transaction
+            <Plus size={16} />
+            New Transaction
           </button>
-          <button onClick={() => setShowHistory(true)} className="btn-primary" style={{ margin: 0, padding: '0.4rem 1rem', background: 'transparent', border: '1px solid var(--border)' }}>
-            History
-          </button>
-          <button onClick={() => setShowRecurringManager(true)} className="btn-primary" style={{ margin: 0, padding: '0.4rem 1rem', background: 'transparent', border: '1px solid var(--border)' }}>
-            Monthly
-          </button>
-          <button onClick={handleLogout} className="btn-primary" style={{ margin: 0, padding: '0.4rem 0.8rem', background: 'transparent', border: '1px solid var(--border)' }}>
+          <button
+            type="button"
+            className="nav-item"
+            onClick={handleLogout}
+          >
             <LogOut size={18} />
+            <span>Sign Out</span>
           </button>
         </div>
-      </div>
+      </aside>
 
-      {/* Pending Monthly Actions Banner */}
-      {pendingRecurring?.length > 0 && (
-        <div style={{ background: 'rgba(59, 130, 246, 0.1)', borderLeft: '4px solid #3b82f6', padding: '1rem', marginBottom: '1.5rem', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      {/* Main Content */}
+      <main className="app-main">
+        {/* Top Bar */}
+        <header className="topbar">
           <div>
-            <h4 style={{ margin: 0, color: '#3b82f6', fontSize: '0.9rem', fontWeight: 'bold' }}>Monthly Automation Pending</h4>
-            <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>You have {pendingRecurring.length} recurring transaction(s) ready for this month.</p>
-          </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            {pendingRecurring?.map(pr => (
-              <button key={pr.ID} onClick={() => handleConfirmRecurring(pr.ID)} className="btn-primary" style={{ width: 'auto', padding: '0.4rem 0.8rem', fontSize: '0.75rem', background: '#3b82f6' }}>
-                Confirm {pr.Description} (+{pr.Amount})
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {error && <div className="error-message" style={{marginBottom: '1rem'}}>{error}</div>}
-
-      {/* Main Metrics Area */}
-      {dashboardData && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginBottom: '1.5rem', flexShrink: 0 }}>
-          
-          {/* HERO: Available Money */}
-          <div className="auth-card" style={{ padding: '2rem', margin: 0, background: 'linear-gradient(145deg, rgba(16, 185, 129, 0.15), rgba(30, 41, 59, 0.8))', border: '2px solid #10b981', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem', color: '#10b981' }}>
-              <TrendingUp size={28} /> <h3 style={{fontSize: '1.2rem', margin: 0}}>Available Money</h3>
-            </div>
-            <h2 style={{ fontSize: '4rem', margin: 0, color: '#10b981', fontWeight: '800' }}>{dashboardData.availableMoney.toFixed(2)} <span style={{fontSize:'1.5rem', opacity: 0.8}}>{baseCurrency}</span></h2>
+            <h1 className="topbar-title">{currentViewMeta.title}</h1>
+            <p className="topbar-subtitle">{currentViewMeta.subtitle}</p>
           </div>
 
-          {/* SECONDARY: Actual & Assigned side-by-side */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-            <div className="auth-card" style={{ padding: '1.5rem', margin: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem', color: 'var(--text-muted)' }}>
-                  <Wallet size={20} color="#3b82f6" /> <h3 style={{margin: 0, fontSize: '1rem'}}>Actual Money</h3>
-                </div>
-                <h2 style={{ fontSize: '2rem', margin: 0 }}>{dashboardData.totalActualMoney.toFixed(2)} <span style={{fontSize:'1rem', color:'var(--text-muted)'}}>{baseCurrency}</span></h2>
-              </div>
+          <div className="topbar-actions">
+            <div className="segmented-control segmented-sm" role="group" aria-label="Base currency">
+              {SUPPORTED_CURRENCIES.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  className={`segmented-btn ${baseCurrency === code ? 'active' : ''}`}
+                  onClick={() => handleCurrencyChange(code)}
+                  aria-pressed={baseCurrency === code}
+                >
+                  {code}
+                </button>
+              ))}
             </div>
 
-            <div className="auth-card" style={{ padding: '1.5rem', margin: 0, border: '1px solid rgba(239, 68, 68, 0.3)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem', color: '#ef4444' }}>
-                  <Target size={20} color="#ef4444" /> <h3 style={{margin: 0, fontSize: '1rem'}}>Assigned Targets</h3>
-                </div>
-                <h2 style={{ fontSize: '2rem', margin: 0, color: '#ef4444' }}>{dashboardData.totalAssignedTargets.toFixed(2)} <span style={{fontSize:'1rem', opacity: 0.8}}>{baseCurrency}</span></h2>
-              </div>
-            </div>
-          </div>
-          
-        </div>
-      )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-icon"
+              onClick={toggleHideBalances}
+              aria-label={hideBalances ? 'Show balances' : 'Hide balances'}
+              title={hideBalances ? 'Show balances' : 'Hide balances'}
+            >
+              {hideBalances ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
 
-      {/* Modal for Creating Accounts & Targets */}
-      {(showAccountForm || showTargetForm) && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-          <div className="auth-card" style={{ width: '400px', maxWidth: '90%', padding: '2rem', position: 'relative' }}>
-            <button onClick={() => {setShowAccountForm(false); setShowTargetForm(false); setEditingItem(null)}} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>&times;</button>
-            <h2 style={{ marginBottom: '1.5rem', fontSize: '1.5rem', fontWeight: 'bold' }}>{editingItem ? (editingItem.type === 'account' ? 'Edit Account' : 'Edit Target') : (showAccountForm ? 'Add New Account' : 'Add Savings Target')}</h2>
-            <form onSubmit={editingItem ? handleUpdate : (e) => handleCreate(e, showAccountForm ? 'account' : 'target')} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <select className="form-input" value={formType} onChange={(e)=>setFormType(e.target.value)} style={{ paddingLeft: '1rem', flexShrink: 0 }}>
-                  {showAccountForm && <option value="CASH">Cash</option>}
-                  {showAccountForm && <option value="CARD">Card</option>}
-                  {!showAccountForm && <option value="SAVING">Savings</option>}
-                  {!showAccountForm && <option value="PURCHASE">Purchase</option>}
-                </select>
-                <select className="form-input" value={formCurrency} onChange={(e)=>setFormCurrency(e.target.value)} style={{ paddingLeft: '1rem', width: '90px', flexShrink: 0 }}>
-                  <option value="AZN">AZN</option><option value="USD">USD</option><option value="EUR">EUR</option>
-                </select>
-              </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => openNewTransaction(null)}
+            >
+              <Plus size={16} />
+              New Transaction
+            </button>
 
-              <input type="text" className="form-input" placeholder={showAccountForm ? "Name (e.g. Wallet, Kapital Bank)" : "Name (e.g. Emergency, Laptop)"} value={formName} onChange={(e)=>setFormName(e.target.value)} required style={{ paddingLeft: '1rem' }} />
-              {!editingItem && (
-                <input type="number" step="0.01" className="form-input" placeholder={showAccountForm ? "Starting Balance" : "Current Amount"} value={formAmount} onChange={(e)=>setFormAmount(e.target.value)} required style={{ paddingLeft: '1rem' }} />
-              )}
-              
-              {showAccountForm && formType === 'CARD' && (
-                <input type="text" className="form-input" placeholder="16-Digit Card Number" value={formCardNumber} onChange={(e)=>setFormCardNumber(e.target.value)} maxLength="16" pattern="\d{16}" required style={{ paddingLeft: '1rem' }} />
-              )}
-
-              {showTargetForm && (
-                <input type="text" className="form-input" placeholder="Optional Note / Wishlist Detail" value={formNote} onChange={(e)=>setFormNote(e.target.value)} style={{ paddingLeft: '1rem' }} />
-              )}
-
-              <button type="submit" className="btn-primary" style={{ marginTop: '0.5rem', background: showTargetForm ? '#ef4444' : 'var(--primary)' }}>
-                {showAccountForm ? 'Save Account' : 'Save Target'}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal for Transactions */}
-      {showTransactionForm && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-          <div className="auth-card" style={{ width: '450px', maxWidth: '90%', padding: '2rem', position: 'relative' }}>
-            <button onClick={() => setShowTransactionForm(false)} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>&times;</button>
-            <h2 style={{ marginBottom: '1.5rem', fontSize: '1.5rem', fontWeight: 'bold' }}>Record Transaction</h2>
-            <form onSubmit={handleCreateTransaction} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-              
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <select className="form-input" value={transType} onChange={(e)=>setTransType(e.target.value)} style={{ paddingLeft: '1rem', flex: 1 }}>
-                  <option value="INCOME">Income</option>
-                  <option value="EXPENSE">Expense</option>
-                  <option value="TRANSFER">Transfer</option>
-                </select>
-                <input type="number" step="0.01" className="form-input" placeholder="Amount" value={transAmount} onChange={(e)=>setTransAmount(e.target.value)} required style={{ paddingLeft: '1rem', flex: 1 }} />
-              </div>
-
-              {/* Source Account (Required for Expense/Transfer, optional for Income if direct to account) */}
-              <select className="form-input" value={transSource} onChange={(e)=>setTransSource(e.target.value)} required={transType !== 'INCOME'} style={{ paddingLeft: '1rem' }}>
-                <option value="">{transType === 'INCOME' ? 'Target Account (Required)' : 'Source Account'}</option>
-                {dashboardData?.accounts?.map(acc => (
-                  <option key={acc.ID} value={acc.ID}>{acc.Name} ({acc.Balance.toFixed(2)} {acc.Currency})</option>
-                ))}
-              </select>
-
-              {transType === 'TRANSFER' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                  <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>To:</p>
-                  <select className="form-input" value={transDest || (transTarget ? `t-${transTarget}` : '')} onChange={(e) => {
-                    const val = e.target.value;
-                    if (val.startsWith('t-')) {
-                      setTransTarget(val.substring(2));
-                      setTransDest('');
-                    } else {
-                      setTransDest(val);
-                      setTransTarget('');
-                    }
-                  }} style={{ paddingLeft: '1rem' }}>
-                    <option value="">Select Destination</option>
-                    <optgroup label="Accounts">
-                      {dashboardData?.accounts?.filter(a => a.ID != transSource).map(acc => (
-                        <option key={acc.ID} value={acc.ID}>{acc.Name}</option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="Savings Targets">
-                      {dashboardData?.targets?.map(t => (
-                        <option key={t.ID} value={`t-${t.ID}`}>{t.Name}</option>
-                      ))}
-                    </optgroup>
-                  </select>
-                </div>
-              )}
-
-              <input type="text" className="form-input" placeholder="Description (e.g. Salary, Rent, Save for Laptop)" value={transDesc} onChange={(e)=>setTransDesc(e.target.value)} style={{ paddingLeft: '1rem' }} />
-
-              <button type="submit" className="btn-primary" style={{ marginTop: '0.5rem' }}>
-                Submit Transaction
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal for History */}
-      {showHistory && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-          <div className="auth-card" style={{ width: '600px', maxWidth: '95%', maxHeight: '80vh', padding: '2rem', position: 'relative', display: 'flex', flexDirection: 'column' }}>
-            <button onClick={() => setShowHistory(false)} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>&times;</button>
-            <h2 style={{ marginBottom: '1.5rem', fontSize: '1.5rem', fontWeight: 'bold' }}>Transaction History</h2>
-            
-            <div style={{ overflowY: 'auto', flexGrow: 1 }}>
-              {transactions?.length === 0 && <p style={{color:'var(--text-muted)'}}>No transactions yet.</p>}
-              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                <thead>
-                  <tr style={{ borderBottom: '1px solid var(--border)', textAlign: 'left', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                    <th style={{ padding: '0.75rem 0' }}>Date</th>
-                    <th style={{ padding: '0.75rem 0' }}>Type</th>
-                    <th style={{ padding: '0.75rem 0' }}>Description</th>
-                    <th style={{ padding: '0.75rem 0', textAlign: 'right' }}>Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {transactions?.map(t => (
-                    <tr key={t.ID} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
-                      <td style={{ padding: '0.75rem 0', fontSize: '0.85rem' }}>{new Date(t.CreatedAt).toLocaleDateString()}</td>
-                      <td style={{ padding: '0.75rem 0' }}>
-                        <span style={{ 
-                          fontSize: '0.7rem', 
-                          padding: '2px 6px', 
-                          borderRadius: '4px',
-                          background: t.Type === 'INCOME' ? 'rgba(16, 185, 129, 0.1)' : t.Type === 'EXPENSE' ? 'rgba(239, 68, 68, 0.1)' : 'rgba(59, 130, 246, 0.1)',
-                          color: t.Type === 'INCOME' ? '#10b981' : t.Type === 'EXPENSE' ? '#ef4444' : '#3b82f6'
-                        }}>
-                          {t.Type}
-                        </span>
-                      </td>
-                      <td style={{ padding: '0.75rem 0', fontSize: '0.9rem' }}>{t.Description || '-'}</td>
-                      <td style={{ padding: '0.75rem 0', textAlign: 'right', fontWeight: '600', color: t.Type === 'INCOME' ? '#10b981' : t.Type === 'EXPENSE' ? '#ef4444' : 'inherit' }}>
-                        {t.Type === 'INCOME' ? '+' : t.Type === 'EXPENSE' ? '-' : ''}{t.Amount.toFixed(2)} {t.Currency}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal for Recurring Management */}
-      {showRecurringManager && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.8)', backdropFilter: 'blur(8px)', zIndex: 1000, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-          <div className="auth-card" style={{ width: '500px', maxWidth: '95%', padding: '2rem', position: 'relative' }}>
-            <button onClick={() => setShowRecurringManager(false)} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1.5rem' }}>&times;</button>
-            <h2 style={{ marginBottom: '1.5rem', fontSize: '1.5rem', fontWeight: 'bold' }}>Monthly Automations</h2>
-            
-            <form onSubmit={async (e) => {
-              e.preventDefault();
-              const formData = new FormData(e.target);
-              const payload = {
-                amount: parseFloat(formData.get('amount')),
-                currency: formData.get('currency'),
-                type: formData.get('type'),
-                description: formData.get('description'),
-                dayOfMonth: parseInt(formData.get('dayOfMonth')),
-                sourceAccountId: formData.get('sourceAccountId') ? parseInt(formData.get('sourceAccountId')) : null,
-              };
-
-              try {
-                const token = localStorage.getItem('authToken');
-                const res = await fetch('/api/v1/finance/recurring', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                  body: JSON.stringify(payload)
-                });
-                if (!res.ok) throw new Error("Failed to create rule");
-                e.target.reset();
-                fetchPendingRecurring();
-                alert("Recurring rule added!");
-              } catch (err) {
-                alert(err.message);
-              }
-            }} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1.5rem', paddingBottom: '1.5rem', borderBottom: '1px solid var(--border)' }}>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <input name="description" className="form-input" placeholder="Description (e.g. Salary)" required style={{ flex: 2 }} />
-                <input name="dayOfMonth" type="number" min="1" max="31" className="form-input" placeholder="Day (1-31)" required style={{ flex: 1 }} />
-              </div>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
-                <input name="amount" type="number" step="0.01" className="form-input" placeholder="Amount" required style={{ flex: 1 }} />
-                <select name="currency" className="form-input" style={{ width: '90px' }}>
-                  <option value="AZN">AZN</option><option value="USD">USD</option><option value="EUR">EUR</option>
-                </select>
-                <select name="type" className="form-input" style={{ flex: 1 }}>
-                  <option value="INCOME">Income</option>
-                  <option value="EXPENSE">Expense</option>
-                </select>
-              </div>
-              <select name="sourceAccountId" className="form-input" required>
-                <option value="">Select Account</option>
-                {dashboardData?.accounts?.map(acc => (
-                  <option key={acc.ID} value={acc.ID}>{acc.Name}</option>
-                ))}
-              </select>
-              <button type="submit" className="btn-primary" style={{ marginTop: '0.5rem' }}>Add Monthly Rule</button>
-            </form>
-
-            <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
-              <h4 style={{ fontSize: '0.9rem', marginBottom: '0.5rem' }}>Active Rules</h4>
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Newly added rules will prompt for confirmation on their scheduled day each month.</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-
-      {/* Lists & Creation Forms - Takes remaining height and scrolls */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', flexGrow: 1, minHeight: 0 }}>
-        
-        {/* Accounts Section */}
-        <div className="auth-card" style={{ margin: 0, padding: '1.5rem', display: 'flex', flexDirection: 'column', height: '100%' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexShrink: 0 }}>
-            <h2 style={{margin: 0, fontSize: '1.2rem'}}>Your Accounts</h2>
-            <button onClick={() => setShowAccountForm(!showAccountForm)} className="btn-primary" style={{ width: 'auto', margin: 0, padding: '0.4rem', borderRadius: '50%' }}>
-              <Plus size={18} />
+            <button
+              type="button"
+              className="btn btn-secondary btn-icon mobile-signout-btn"
+              onClick={handleLogout}
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut size={16} />
             </button>
           </div>
-          
-          <div style={{ overflowY: 'auto', flexGrow: 1, display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingRight: '0.5rem' }}>
-            {dashboardData?.accounts?.length === 0 && <p style={{color: 'var(--text-muted)'}}>No accounts added yet.</p>}
-            {dashboardData?.accounts?.map(acc => {
-              const isCard = acc.Type === 'CARD' && acc.CardNumber && acc.CardNumber.length === 16;
-              const maskedCard = isCard ? `${acc.CardNumber.slice(0,4)} **** **** ${acc.CardNumber.slice(12,16)}` : '';
-              return (
-                <div key={acc.ID} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem', background: 'rgba(255,255,255,0.05)', borderRadius: '8px', gap: '1rem' }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: '500', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={acc.Name}>{acc.Name}</div>
-                    {isCard && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px', fontFamily: 'monospace' }}>{maskedCard}</div>}
-                    {!isCard && acc.Type === 'CASH' && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>Cash Wallet</div>}
+        </header>
+
+        {/* Global Load Error */}
+        {loadError && (
+          <div className="error-banner" role="alert" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+              <AlertCircle size={16} style={{ flexShrink: 0 }} />
+              <span>{loadError}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => loadAll(baseCurrency)}
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {initialLoading ? (
+          <DashboardSkeleton />
+        ) : (
+          <>
+            {/* ====================== OVERVIEW VIEW ====================== */}
+            {activeView === 'overview' && (
+              <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '1.35rem' }}>
+                {/* Actionable Pending Monthly Confirmations Banner */}
+                {pendingRecurring.length > 0 && (
+                  <section className="pending-banner" aria-label="Pending monthly confirmations">
+                    <div className="pending-banner-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                        <span className="entity-icon entity-icon-amber" style={{ width: 34, height: 34 }}>
+                          <Clock size={16} />
+                        </span>
+                        <div>
+                          <h2 className="card-title" style={{ color: '#fde68a' }}>
+                            {pendingRecurring.length} recurring{' '}
+                            {pendingRecurring.length === 1 ? 'item' : 'items'} ready to confirm
+                          </h2>
+                          <p className="card-subtitle">
+                            Balances update only after you explicitly confirm each entry.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setActiveView('recurring')}
+                      >
+                        Manage rules
+                        <ChevronRight size={14} />
+                      </button>
+                    </div>
+
+                    <div className="pending-banner-list">
+                      {pendingRecurring.map((item) => {
+                        const isIncome = item.Type === 'INCOME';
+                        const isConfirming = confirmingIds.has(item.ID);
+                        const acc = item.SourceAccountID ? accountMap.get(item.SourceAccountID) : null;
+                        return (
+                          <div key={item.ID} className="pending-item">
+                            <div className="pending-item-info">
+                              <span
+                                className={`entity-icon ${isIncome ? 'entity-icon-emerald' : 'entity-icon-rose'}`}
+                                style={{ width: 34, height: 34 }}
+                              >
+                                {isIncome ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
+                              </span>
+                              <div className="entity-info">
+                                <div className="entity-name-row">
+                                  <span className="entity-name">{item.Description || 'Monthly item'}</span>
+                                  <span className={`badge ${isIncome ? 'badge-emerald' : 'badge-rose'}`}>
+                                    {isIncome ? 'Income' : 'Expense'}
+                                  </span>
+                                  <CategoryBadge
+                                    categoryId={item.CategoryID}
+                                    categoryObject={item.Category}
+                                    lookup={categoryLookup}
+                                    compact
+                                  />
+                                </div>
+                                <span className="entity-sub">
+                                  {acc ? acc.Name : 'Scheduled rule'} · Due {getOrdinalDay(item.DayOfMonth)} of month
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="pending-item-actions">
+                              <span
+                                className={`tabular-nums ${isIncome ? 'text-emerald' : 'text-rose'}`}
+                                style={{ fontWeight: 700, fontSize: '0.9375rem', marginRight: '0.35rem' }}
+                              >
+                                {formatMoney(
+                                  isIncome ? Math.abs(item.Amount) : -Math.abs(item.Amount),
+                                  item.Currency,
+                                  { showSign: true, hidden: hideBalances }
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-emerald btn-sm"
+                                onClick={() => handleConfirmRecurring(item)}
+                                disabled={isConfirming}
+                              >
+                                {isConfirming ? (
+                                  <>
+                                    <Loader2 size={13} className="animate-spin" />
+                                    Confirming…
+                                  </>
+                                ) : (
+                                  <>
+                                    <Check size={14} />
+                                    Confirm
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {/* Hero KPI Section */}
+                <section className="kpi-grid" aria-label="Key financial balances">
+                  <div className={`kpi-hero ${isOverAllocated ? 'is-overallocated' : ''}`}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                        <span className="kpi-label">
+                          {isOverAllocated ? (
+                            <AlertTriangle size={14} className="text-rose" />
+                          ) : (
+                            <Wallet size={14} className="text-emerald" />
+                          )}
+                          Available Money
+                        </span>
+                        <span className={`badge ${isOverAllocated ? 'badge-rose' : 'badge-emerald'}`}>
+                          {refreshingCurrency ? 'Updating…' : isOverAllocated ? 'Over-allocated' : `Base · ${baseCurrency}`}
+                        </span>
+                      </div>
+
+                      <div className="kpi-value-hero">
+                        {formatMoney(availableMoney, baseCurrency, { hidden: hideBalances })}
+                      </div>
+
+                      {isOverAllocated ? (
+                        <p className="kpi-meta text-rose">
+                          Over-allocated by{' '}
+                          <strong className="tabular-nums">
+                            {formatMoney(Math.abs(availableMoney), baseCurrency, { hidden: hideBalances })}
+                          </strong>{' '}
+                          — record income or reduce a target allocation.
+                        </p>
+                      ) : (
+                        <p className="kpi-meta">
+                          Safe to spend after setting aside funds for your active targets.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Transparent Formula Bar */}
+                    <div className="formula-bar" aria-label="Available money formula">
+                      <div className="formula-item">
+                        <span>Actual</span>
+                        <strong>{formatMoney(totalActual, baseCurrency, { hidden: hideBalances })}</strong>
+                      </div>
+                      <span className="formula-op" aria-hidden="true">−</span>
+                      <div className="formula-item">
+                        <span>Assigned</span>
+                        <strong className="text-violet">
+                          {formatMoney(totalAssigned, baseCurrency, { hidden: hideBalances })}
+                        </strong>
+                      </div>
+                      <span className="formula-op" aria-hidden="true">=</span>
+                      <div className="formula-item">
+                        <span>Available</span>
+                        <strong className={isOverAllocated ? 'text-rose' : 'text-emerald'}>
+                          {formatMoney(availableMoney, baseCurrency, { hidden: hideBalances })}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {/* Allocation Meter */}
+                    <div>
+                      <div className="allocation-meter" role="progressbar" aria-valuenow={Math.min(100, rawAllocationRatio)} aria-valuemin={0} aria-valuemax={100}>
+                        <div
+                          className={`allocation-meter-fill ${isOverAllocated ? 'is-overallocated' : ''}`}
+                          style={{ width: `${allocationPercent}%` }}
+                        />
+                      </div>
+                      <div className="allocation-legend">
+                        <span>
+                          {hideBalances
+                            ? '••% of actual money assigned'
+                            : `${rawAllocationRatio}% of actual money assigned`}
+                        </span>
+                        <span>
+                          {isOverAllocated
+                            ? 'Exceeds actual balance'
+                            : formatMoney(Math.max(0, totalActual - totalAssigned), baseCurrency, { hidden: hideBalances }) + ' unassigned'}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                  <div style={{ color: 'var(--text-muted)', flexShrink: 0, fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    {acc.Balance.toFixed(2)} {acc.Currency}
-                    <button onClick={() => {openEdit(acc, 'account'); setShowAccountForm(true)}} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '4px' }}>
-                      <Edit2 size={14} />
+
+                  {/* Side Stack: Actual Money & Assigned Targets */}
+                  <div className="kpi-side-stack">
+                    <div className="kpi-card">
+                      <div>
+                        <div className="kpi-label">
+                          <Landmark size={14} className="text-sky" />
+                          Actual Money
+                        </div>
+                        <div className="kpi-value">
+                          {formatMoney(totalActual, baseCurrency, { hidden: hideBalances })}
+                        </div>
+                      </div>
+                      <p className="kpi-meta">
+                        Across {accounts.length} {accounts.length === 1 ? 'account' : 'accounts'} (converted to {baseCurrency})
+                      </p>
+                    </div>
+
+                    <div className="kpi-card">
+                      <div>
+                        <div className="kpi-label">
+                          <Target size={14} className="text-violet" />
+                          Assigned Targets
+                        </div>
+                        <div className="kpi-value text-violet">
+                          {formatMoney(totalAssigned, baseCurrency, { hidden: hideBalances })}
+                        </div>
+                      </div>
+                      <p className="kpi-meta">
+                        Reserved across {targets.length} {targets.length === 1 ? 'target' : 'targets'}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Two-Column Accounts & Targets Grid */}
+                <section className="two-col-grid">
+                  {/* Accounts Card */}
+                  <div className="glass-card">
+                    <div className="card-header">
+                      <div>
+                        <h2 className="card-title">Accounts</h2>
+                        <p className="card-subtitle">Where your actual money physically sits.</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={openCreateAccount}
+                      >
+                        <Plus size={14} />
+                        Add
+                      </button>
+                    </div>
+
+                    {accounts.length === 0 ? (
+                      <div className="empty-state">
+                        <span className="empty-state-icon">
+                          <Wallet size={22} />
+                        </span>
+                        <h3>No accounts yet</h3>
+                        <p>Add a cash wallet or bank card to establish your actual balance.</p>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={openCreateAccount}
+                        >
+                          <Plus size={14} />
+                          Add Account
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="entity-list">
+                        {accounts.map((acc) => {
+                          const isCard = acc.Type === 'CARD';
+                          const masked = isCard ? maskCardNumber(acc.CardNumber) : '';
+                          return (
+                            <div key={acc.ID} className="entity-row">
+                              <div className="entity-main">
+                                <span
+                                  className={`entity-icon ${isCard ? 'entity-icon-sky' : 'entity-icon-emerald'}`}
+                                >
+                                  {isCard ? <CreditCard size={18} /> : <Banknote size={18} />}
+                                </span>
+                                <div className="entity-info">
+                                  <div className="entity-name-row">
+                                    <span className="entity-name" title={acc.Name}>
+                                      {acc.Name}
+                                    </span>
+                                    <span className={`badge ${isCard ? 'badge-sky' : 'badge-emerald'}`}>
+                                      {isCard ? 'Card' : 'Cash'}
+                                    </span>
+                                  </div>
+                                  <span className="entity-sub tabular-nums">
+                                    {masked || (isCard ? 'Bank card account' : 'Cash wallet')} · {acc.Currency}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="entity-end">
+                                <span className="entity-amount">
+                                  {formatMoney(acc.Balance, acc.Currency, { hidden: hideBalances })}
+                                </span>
+                                <div className="entity-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon btn-sm"
+                                    onClick={() => openEditAccount(acc)}
+                                    aria-label={`Edit ${acc.Name}`}
+                                    title={`Edit ${acc.Name}`}
+                                  >
+                                    <Pencil size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Targets Card */}
+                  <div className="glass-card">
+                    <div className="card-header">
+                      <div>
+                        <h2 className="card-title">Targets</h2>
+                        <p className="card-subtitle">Money reserved for savings, wishlists, or debt.</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={openCreateTarget}
+                      >
+                        <Plus size={14} />
+                        Add
+                      </button>
+                    </div>
+
+                    {targets.length === 0 ? (
+                      <div className="empty-state">
+                        <span className="empty-state-icon">
+                          <Target size={22} />
+                        </span>
+                        <h3>No targets yet</h3>
+                        <p>Create savings, wishlist, or debt goals to allocate your cash intentionally.</p>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={openCreateTarget}
+                        >
+                          <Plus size={14} />
+                          Add Target
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="entity-list">
+                        {targets.map((target) => {
+                          const meta = TARGET_META[target.Type] || TARGET_META.SAVING;
+                          const IconComponent = meta.Icon;
+                          return (
+                            <div key={target.ID} className="entity-row">
+                              <div className="entity-main">
+                                <span className={`entity-icon ${meta.iconClass}`}>
+                                  <IconComponent size={18} />
+                                </span>
+                                <div className="entity-info">
+                                  <div className="entity-name-row">
+                                    <span className="entity-name" title={target.Name}>
+                                      {target.Name}
+                                    </span>
+                                    <span className={`badge ${meta.badgeClass}`}>{meta.label}</span>
+                                  </div>
+                                  <span className="entity-sub">
+                                    {target.Note ? target.Note : `${target.Currency} allocation goal`}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="entity-end">
+                                <span className="entity-amount">
+                                  {formatMoney(target.AssignedAmount, target.Currency, { hidden: hideBalances })}
+                                </span>
+                                <div className="entity-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openNewTransaction({ mode: 'ASSIGN', targetId: target.ID })}
+                                  >
+                                    Assign
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon btn-sm"
+                                    onClick={() => openEditTarget(target)}
+                                    aria-label={`Edit ${target.Name}`}
+                                    title={`Edit ${target.Name}`}
+                                  >
+                                    <Pencil size={14} />
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </section>
+
+                {/* Recent Activity Card */}
+                <section className="glass-card">
+                  <div className="card-header">
+                    <div>
+                      <h2 className="card-title">Recent Activity</h2>
+                      <p className="card-subtitle">Latest 5 ledger transactions across accounts and targets.</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setActiveView('transactions')}
+                    >
+                      View all
+                      <ChevronRight size={14} />
                     </button>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
 
-        {/* Targets Section */}
-        <div className="auth-card" style={{ margin: 0, padding: '1.5rem', display: 'flex', flexDirection: 'column', height: '100%' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexShrink: 0 }}>
-            <h2 style={{margin: 0, fontSize: '1.2rem'}}>Savings Targets</h2>
-            <button onClick={() => setShowTargetForm(!showTargetForm)} className="btn-primary" style={{ width: 'auto', margin: 0, padding: '0.4rem', borderRadius: '50%', background: '#ef4444' }}>
-              <Plus size={18} />
-            </button>
-          </div>
-          
-          <div style={{ overflowY: 'auto', flexGrow: 1, display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingRight: '0.5rem' }}>
-            {dashboardData?.targets?.length === 0 && <p style={{color: 'var(--text-muted)'}}>No targets assigned yet.</p>}
-            {dashboardData?.targets?.map(target => (
-              <div key={target.ID} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem', background: 'rgba(255,255,255,0.05)', borderRadius: '8px', gap: '1rem' }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <div style={{ fontWeight: '500', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={target.Name}>{target.Name}</div>
-                    {target.Type === 'PURCHASE' && <span style={{ fontSize: '0.65rem', padding: '2px 6px', background: 'rgba(239, 68, 68, 0.2)', color: '#ef4444', borderRadius: '4px' }}>WISH</span>}
+                  {recentTransactions.length === 0 ? (
+                    <div className="empty-state">
+                      <span className="empty-state-icon">
+                        <ReceiptText size={22} />
+                      </span>
+                      <h3>No activity recorded yet</h3>
+                      <p>Record your first income, expense, transfer, or target assignment.</p>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => openNewTransaction(null)}
+                      >
+                        <Plus size={14} />
+                        New Transaction
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="data-table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Date</th>
+                            <th>Type</th>
+                            <th>Description</th>
+                            <th>Account / Target</th>
+                            <th className="amount-cell">Amount</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {recentTransactions.map(({ tx, meta }) => {
+                            const BadgeIcon = meta.BadgeIcon;
+                            return (
+                              <tr key={tx.ID}>
+                                <td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+                                  {formatDate(tx.CreatedAt)}
+                                </td>
+                                <td>
+                                  <span className={`badge ${meta.badgeClass}`}>
+                                    <BadgeIcon size={11} />
+                                    {meta.badgeLabel}
+                                  </span>
+                                </td>
+                                <td style={{ color: 'var(--text-main)', fontWeight: 500 }}>
+                                  {tx.Description || '—'}
+                                </td>
+                                <td>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
+                                    <span>{meta.routeLabel}</span>
+                                    <CategoryBadge
+                                      categoryId={tx.CategoryID}
+                                      categoryObject={tx.Category}
+                                      lookup={categoryLookup}
+                                      compact
+                                    />
+                                  </div>
+                                </td>
+                                <td className={`amount-cell ${meta.amountClass}`}>
+                                  {formatMoney(meta.signedAmount, tx.Currency, {
+                                    showSign: meta.showSign,
+                                    hidden: hideBalances,
+                                  })}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {/* ====================== TRANSACTIONS VIEW ====================== */}
+            {activeView === 'transactions' && (
+              <section className="glass-card animate-fade-in">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">Ledger History</h2>
+                    <p className="card-subtitle">
+                      Showing {filteredTransactions.length} of {transactions.length}{' '}
+                      {transactions.length === 1 ? 'transaction' : 'transactions'}
+                    </p>
                   </div>
-                  {target.Note && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{target.Note}</div>}
-                </div>
-                <div style={{ color: 'var(--text-muted)', flexShrink: 0, fontWeight: '600', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                  {target.AssignedAmount.toFixed(2)} {target.Currency}
-                  <button onClick={() => {openEdit(target, 'target'); setShowTargetForm(true)}} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '4px' }}>
-                    <Edit2 size={14} />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => openNewTransaction(null)}
+                  >
+                    <Plus size={14} />
+                    New Transaction
                   </button>
                 </div>
-              </div>
-            ))}
-          </div>
-        </div>
 
-      </div>
+                <div className="filters-bar">
+                  <div className="input-icon-wrap">
+                    <span className="input-icon" aria-hidden="true">
+                      <Search size={16} />
+                    </span>
+                    <input
+                      type="search"
+                      className="input input-with-icon"
+                      placeholder="Search description, account, or target…"
+                      value={txSearch}
+                      onChange={(event) => setTxSearch(event.target.value)}
+                      aria-label="Search transactions"
+                    />
+                  </div>
+
+                  <div className="segmented-control" role="tablist" aria-label="Filter by transaction type">
+                    {TX_FILTER_OPTIONS.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="tab"
+                        aria-selected={txTypeFilter === option.value}
+                        className={`segmented-btn ${txTypeFilter === option.value ? 'active' : ''}`}
+                        onClick={() => setTxTypeFilter(option.value)}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <select
+                    className="select"
+                    value={txCategoryFilter}
+                    onChange={(event) => setTxCategoryFilter(event.target.value)}
+                    aria-label="Filter by category"
+                    style={{ width: 'auto', minWidth: 190, maxWidth: 260 }}
+                  >
+                    <option value="ALL">All Categories</option>
+                    <option value="NONE">Uncategorized</option>
+                    {visibleExpenseCategories.length > 0 && (
+                      <optgroup label="Expense">
+                        {visibleExpenseCategories.flatMap((parent) => [
+                          <option key={`cat-${parent.ID}`} value={parent.ID}>
+                            {parent.Name}
+                          </option>,
+                          ...(Array.isArray(parent.Subcategories)
+                            ? parent.Subcategories.map((sub) => (
+                                <option key={`cat-${sub.ID}`} value={sub.ID}>
+                                  {`\u00A0\u00A0↳ ${sub.Name}`}
+                                </option>
+                              ))
+                            : []),
+                        ])}
+                      </optgroup>
+                    )}
+                    {visibleIncomeCategories.length > 0 && (
+                      <optgroup label="Income">
+                        {visibleIncomeCategories.flatMap((parent) => [
+                          <option key={`cat-${parent.ID}`} value={parent.ID}>
+                            {parent.Name}
+                          </option>,
+                          ...(Array.isArray(parent.Subcategories)
+                            ? parent.Subcategories.map((sub) => (
+                                <option key={`cat-${sub.ID}`} value={sub.ID}>
+                                  {`\u00A0\u00A0↳ ${sub.Name}`}
+                                </option>
+                              ))
+                            : []),
+                        ])}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                {filteredTransactions.length === 0 ? (
+                  <div className="empty-state">
+                    <span className="empty-state-icon">
+                      <ReceiptText size={22} />
+                    </span>
+                    <h3>{transactions.length === 0 ? 'No transactions yet' : 'No matching transactions'}</h3>
+                    <p>
+                      {transactions.length === 0
+                        ? 'Your ledger entries will appear here as you record income, expenses, and transfers.'
+                        : 'Try clearing your search query or adjusting the type and category filters.'}
+                    </p>
+                    {transactions.length > 0 ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setTxSearch('');
+                          setTxTypeFilter('ALL');
+                          setTxCategoryFilter('ALL');
+                        }}
+                      >
+                        Clear Filters
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => openNewTransaction(null)}
+                      >
+                        <Plus size={14} />
+                        New Transaction
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="data-table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Type</th>
+                          <th>Category</th>
+                          <th>Description</th>
+                          <th>Account / Target</th>
+                          <th className="amount-cell">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredTransactions.map(({ tx, meta }) => {
+                          const BadgeIcon = meta.BadgeIcon;
+                          const supportsCategory = tx.Type === 'INCOME' || tx.Type === 'EXPENSE';
+                          const hasCategory = Boolean(tx.CategoryID || tx.Category?.ID);
+                          return (
+                            <tr key={tx.ID}>
+                              <td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+                                {formatDate(tx.CreatedAt)}
+                              </td>
+                              <td>
+                                <span className={`badge ${meta.badgeClass}`}>
+                                  <BadgeIcon size={11} />
+                                  {meta.badgeLabel}
+                                </span>
+                              </td>
+                              <td>
+                                {supportsCategory || hasCategory ? (
+                                  <CategoryBadge
+                                    categoryId={tx.CategoryID}
+                                    categoryObject={tx.Category}
+                                    lookup={categoryLookup}
+                                    showEmpty={supportsCategory}
+                                  />
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </td>
+                              <td style={{ color: 'var(--text-main)', fontWeight: 500 }}>
+                                {tx.Description || '—'}
+                              </td>
+                              <td>{meta.routeLabel}</td>
+                              <td className={`amount-cell ${meta.amountClass}`}>
+                                {formatMoney(meta.signedAmount, tx.Currency, {
+                                  showSign: meta.showSign,
+                                  hidden: hideBalances,
+                                })}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* ====================== CATEGORIES VIEW ====================== */}
+            {activeView === 'categories' && (
+              <div className="animate-fade-in">
+                <div className="category-toolbar">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <div className="segmented-control" role="tablist" aria-label="Category type">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={categoryTab === 'EXPENSE'}
+                        className={`segmented-btn ${categoryTab === 'EXPENSE' ? 'active' : ''}`}
+                        onClick={() => setCategoryTab('EXPENSE')}
+                      >
+                        <ArrowUpRight size={14} />
+                        Expense
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={categoryTab === 'INCOME'}
+                        className={`segmented-btn ${categoryTab === 'INCOME' ? 'active' : ''}`}
+                        onClick={() => setCategoryTab('INCOME')}
+                      >
+                        <ArrowDownLeft size={14} />
+                        Income
+                      </button>
+                    </div>
+
+                    <div className="icon-group-pills" role="tablist" aria-label="Filter categories by scope">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveScopeFilter === 'ALL'}
+                        className={`icon-group-pill ${effectiveScopeFilter === 'ALL' ? 'active' : ''}`}
+                        onClick={() => setCategoryScopeFilter('ALL')}
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveScopeFilter === 'COMMON'}
+                        className={`icon-group-pill ${effectiveScopeFilter === 'COMMON' ? 'active' : ''}`}
+                        onClick={() => setCategoryScopeFilter('COMMON')}
+                      >
+                        Common
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveScopeFilter === 'PERSONAL'}
+                        className={`icon-group-pill ${effectiveScopeFilter === 'PERSONAL' ? 'active' : ''}`}
+                        onClick={() => setCategoryScopeFilter('PERSONAL')}
+                      >
+                        Personal
+                      </button>
+                      {hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveScopeFilter === 'HIDDEN'}
+                          className={`icon-group-pill ${effectiveScopeFilter === 'HIDDEN' ? 'active' : ''}`}
+                          onClick={() => setCategoryScopeFilter('HIDDEN')}
+                        >
+                          Hidden ({hiddenCount})
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-muted tabular-nums" style={{ fontSize: '0.8125rem' }}>
+                      {activeCategoryGroups.length}{' '}
+                      {activeCategoryGroups.length === 1 ? 'category' : 'categories'} ·{' '}
+                      {activeSubcategoryCount}{' '}
+                      {activeSubcategoryCount === 1 ? 'subcategory' : 'subcategories'}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => openCreateCategory(null)}
+                  >
+                    <Plus size={14} />
+                    New Category
+                  </button>
+                </div>
+
+                {activeCategoryGroups.length === 0 ? (
+                  <section className="glass-card">
+                    <div className="empty-state">
+                      <span className="empty-state-icon">
+                        <Tags size={22} />
+                      </span>
+                      <h3>
+                        {effectiveScopeFilter === 'PERSONAL'
+                          ? `No personal ${categoryTab === 'INCOME' ? 'income' : 'expense'} categories yet`
+                          : effectiveScopeFilter === 'COMMON'
+                            ? `No common ${categoryTab === 'INCOME' ? 'income' : 'expense'} categories visible`
+                            : `No ${categoryTab === 'INCOME' ? 'income' : 'expense'} categories yet`}
+                      </h3>
+                      <p>
+                        {effectiveScopeFilter === 'COMMON' && hiddenCount > 0
+                          ? 'Your common categories are currently hidden. Switch to the Hidden filter to restore them.'
+                          : `Create a personal category to classify your ${
+                              categoryTab === 'INCOME' ? 'income' : 'spending'
+                            } and unlock cleaner filtering across your ledger.`}
+                      </p>
+                      {effectiveScopeFilter === 'COMMON' && hiddenCount > 0 ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setCategoryScopeFilter('HIDDEN')}
+                        >
+                          View Hidden ({hiddenCount})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => openCreateCategory(null)}
+                        >
+                          <Plus size={14} />
+                          New Category
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                ) : (
+                  <div className="category-groups-grid">
+                    {activeCategoryGroups.map((group) => {
+                      const GroupIcon = getCategoryIcon(group.Icon);
+                      const groupTone = getCategoryToneClass(group.Color);
+                      const subcategories = Array.isArray(group.Subcategories) ? group.Subcategories : [];
+                      const groupTxCount = categoryTxCounts.get(group.ID) || 0;
+                      const isGroupCommon = getCategoryScope(group) === 'COMMON';
+                      const isGroupMutating = mutatingCategoryIds.has(group.ID);
+                      const isViewingHidden = effectiveScopeFilter === 'HIDDEN';
+
+                      return (
+                        <article key={group.ID} className="category-group-card">
+                          <div className="category-group-header">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem', minWidth: 0, flex: 1 }}>
+                              <span
+                                className={`category-avatar ${groupTone}`}
+                                aria-hidden="true"
+                                style={group.IsHidden ? { opacity: 0.65 } : undefined}
+                              >
+                                <GroupIcon size={19} />
+                              </span>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                  <h2
+                                    className="card-title"
+                                    style={{
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                    title={group.Name}
+                                  >
+                                    {group.Name}
+                                  </h2>
+                                  {renderScopeTag(group)}
+                                </div>
+                                <div className="category-group-meta">
+                                  {isViewingHidden && !group.IsHidden ? (
+                                    <>
+                                      Active group · {subcategories.length} hidden{' '}
+                                      {subcategories.length === 1 ? 'subcategory' : 'subcategories'}
+                                    </>
+                                  ) : (
+                                    <>
+                                      {subcategories.length}{' '}
+                                      {subcategories.length === 1 ? 'subcategory' : 'subcategories'} ·{' '}
+                                      {groupTxCount} {groupTxCount === 1 ? 'txn' : 'txns'}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="category-group-actions">
+                              {isViewingHidden ? (
+                                group.IsHidden ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => handleRestoreHiddenCategory(group)}
+                                    disabled={isGroupMutating}
+                                    title={`Restore ${group.Name}`}
+                                  >
+                                    {isGroupMutating ? (
+                                      <Loader2 size={13} className="animate-spin" />
+                                    ) : (
+                                      <Eye size={13} />
+                                    )}
+                                    Restore
+                                  </button>
+                                ) : null
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openCreateCategory(group)}
+                                    title={`Add personal subcategory under ${group.Name}`}
+                                  >
+                                    <Plus size={13} />
+                                    Sub
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon btn-sm"
+                                    onClick={() => openEditCategory(group)}
+                                    aria-label={isGroupCommon ? `Customize ${group.Name}` : `Edit ${group.Name}`}
+                                    title={isGroupCommon ? `Customize ${group.Name}` : `Edit ${group.Name}`}
+                                  >
+                                    <Pencil size={14} />
+                                  </button>
+                                  {isGroupCommon && group.IsCustomized && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-icon btn-sm"
+                                      onClick={() => handleResetCommonCategory(group)}
+                                      disabled={isGroupMutating}
+                                      aria-label={`Reset ${group.Name} to default`}
+                                      title="Reset to default"
+                                    >
+                                      {isGroupMutating ? (
+                                        <Loader2 size={14} className="animate-spin" />
+                                      ) : (
+                                        <RotateCcw size={14} />
+                                      )}
+                                    </button>
+                                  )}
+                                  {isGroupCommon ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-icon btn-sm"
+                                      onClick={() => openDeleteCategory(group)}
+                                      aria-label={`Hide ${group.Name}`}
+                                      title="Hide common category"
+                                    >
+                                      <EyeOff size={14} />
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger-ghost btn-icon btn-sm"
+                                      onClick={() => openDeleteCategory(group)}
+                                      aria-label={`Delete ${group.Name}`}
+                                      title={`Delete ${group.Name}`}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {subcategories.length > 0 && (
+                            <div className="subcategory-list" aria-label={`${group.Name} subcategories`}>
+                              {subcategories.map((sub) => {
+                                const SubIcon = getCategoryIcon(sub.Icon || group.Icon);
+                                const subTone = getCategoryToneClass(sub.Color || group.Color);
+                                const subTxCount = categoryTxCounts.get(sub.ID) || 0;
+                                const isSubCommon = getCategoryScope(sub) === 'COMMON';
+                                const isSubMutating = mutatingCategoryIds.has(sub.ID);
+
+                                return (
+                                  <div key={sub.ID} className="subcategory-pill">
+                                    <div className={`subcategory-pill-main ${subTone}`} title={sub.Name}>
+                                      <SubIcon size={14} aria-hidden="true" />
+                                      <span>{sub.Name}</span>
+                                      {renderScopeTag(sub)}
+                                      {subTxCount > 0 && (
+                                        <span className="text-muted tabular-nums" style={{ fontSize: '0.7rem', flexShrink: 0 }}>
+                                          {subTxCount}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {isViewingHidden ? (
+                                      sub.IsHidden ? (
+                                        <div className="subcategory-pill-actions">
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            onClick={() => handleRestoreHiddenCategory(sub)}
+                                            disabled={isSubMutating}
+                                            style={{ height: 26, padding: '0 0.5rem', fontSize: '0.75rem' }}
+                                            title={`Restore ${sub.Name}`}
+                                          >
+                                            {isSubMutating ? (
+                                              <Loader2 size={12} className="animate-spin" />
+                                            ) : (
+                                              <Eye size={12} />
+                                            )}
+                                            Restore
+                                          </button>
+                                        </div>
+                                      ) : null
+                                    ) : (
+                                      <div className="subcategory-pill-actions">
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost btn-icon btn-sm"
+                                          onClick={() => openEditCategory(sub)}
+                                          aria-label={isSubCommon ? `Customize ${sub.Name}` : `Edit ${sub.Name}`}
+                                          title={isSubCommon ? `Customize ${sub.Name}` : `Edit ${sub.Name}`}
+                                          style={{ width: 26, height: 26 }}
+                                        >
+                                          <Pencil size={12} />
+                                        </button>
+                                        {isSubCommon && sub.IsCustomized && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-icon btn-sm"
+                                            onClick={() => handleResetCommonCategory(sub)}
+                                            disabled={isSubMutating}
+                                            aria-label={`Reset ${sub.Name} to default`}
+                                            title="Reset to default"
+                                            style={{ width: 26, height: 26 }}
+                                          >
+                                            {isSubMutating ? (
+                                              <Loader2 size={12} className="animate-spin" />
+                                            ) : (
+                                              <RotateCcw size={12} />
+                                            )}
+                                          </button>
+                                        )}
+                                        {isSubCommon ? (
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-icon btn-sm"
+                                            onClick={() => openDeleteCategory(sub)}
+                                            aria-label={`Hide ${sub.Name}`}
+                                            title="Hide common category"
+                                            style={{ width: 26, height: 26 }}
+                                          >
+                                            <EyeOff size={12} />
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            className="btn btn-danger-ghost btn-icon btn-sm"
+                                            onClick={() => openDeleteCategory(sub)}
+                                            aria-label={`Delete ${sub.Name}`}
+                                            title={`Delete ${sub.Name}`}
+                                            style={{ width: 26, height: 26 }}
+                                          >
+                                            <Trash2 size={12} />
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ====================== RECURRING VIEW ====================== */}
+            {activeView === 'recurring' && (
+              <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                {pendingRecurring.length > 0 && (
+                  <section className="pending-banner" aria-label="Pending confirmations">
+                    <div className="pending-banner-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                        <span className="entity-icon entity-icon-amber" style={{ width: 34, height: 34 }}>
+                          <Clock size={16} />
+                        </span>
+                        <div>
+                          <h2 className="card-title" style={{ color: '#fde68a' }}>
+                            Pending Confirmation ({pendingRecurring.length})
+                          </h2>
+                          <p className="card-subtitle">
+                            Confirm each item below to post it into your ledger.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pending-banner-list">
+                      {pendingRecurring.map((item) => {
+                        const isIncome = item.Type === 'INCOME';
+                        const isConfirming = confirmingIds.has(item.ID);
+                        const acc = item.SourceAccountID ? accountMap.get(item.SourceAccountID) : null;
+                        return (
+                          <div key={item.ID} className="pending-item">
+                            <div className="pending-item-info">
+                              <span
+                                className={`entity-icon ${isIncome ? 'entity-icon-emerald' : 'entity-icon-rose'}`}
+                                style={{ width: 34, height: 34 }}
+                              >
+                                {isIncome ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
+                              </span>
+                              <div className="entity-info">
+                                <div className="entity-name-row">
+                                  <span className="entity-name">{item.Description || 'Monthly item'}</span>
+                                  <span className={`badge ${isIncome ? 'badge-emerald' : 'badge-rose'}`}>
+                                    {isIncome ? 'Income' : 'Expense'}
+                                  </span>
+                                  <CategoryBadge
+                                    categoryId={item.CategoryID}
+                                    categoryObject={item.Category}
+                                    lookup={categoryLookup}
+                                    compact
+                                  />
+                                </div>
+                                <span className="entity-sub">
+                                  {acc ? acc.Name : 'Scheduled rule'} · Day {item.DayOfMonth}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="pending-item-actions">
+                              <span
+                                className={`tabular-nums ${isIncome ? 'text-emerald' : 'text-rose'}`}
+                                style={{ fontWeight: 700, fontSize: '0.9375rem', marginRight: '0.35rem' }}
+                              >
+                                {formatMoney(
+                                  isIncome ? Math.abs(item.Amount) : -Math.abs(item.Amount),
+                                  item.Currency,
+                                  { showSign: true, hidden: hideBalances }
+                                )}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-emerald btn-sm"
+                                onClick={() => handleConfirmRecurring(item)}
+                                disabled={isConfirming}
+                              >
+                                {isConfirming ? (
+                                  <>
+                                    <Loader2 size={13} className="animate-spin" />
+                                    Confirming…
+                                  </>
+                                ) : (
+                                  <>
+                                    <Check size={14} />
+                                    Confirm
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                <section className="glass-card">
+                  <div className="card-header">
+                    <div>
+                      <h2 className="card-title">Configured Monthly Rules</h2>
+                      <p className="card-subtitle">
+                        Recurring rules prompt for your confirmation on their scheduled day every month.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setRecurringModalOpen(true)}
+                    >
+                      <Plus size={14} />
+                      Add Monthly Rule
+                    </button>
+                  </div>
+
+                  {recurringRules.length === 0 ? (
+                    <div className="empty-state">
+                      <span className="empty-state-icon">
+                        <Repeat size={22} />
+                      </span>
+                      <h3>No monthly rules yet</h3>
+                      <p>
+                        Set up recurring salary, rent, or subscriptions and confirm them cleanly each month.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => setRecurringModalOpen(true)}
+                      >
+                        <Plus size={14} />
+                        Add Monthly Rule
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="entity-list">
+                      {recurringRules.map((rule) => {
+                        const isIncome = rule.Type === 'INCOME';
+                        const isPending = pendingIds.has(rule.ID);
+                        const isConfirming = confirmingIds.has(rule.ID);
+                        const acc = rule.SourceAccountID ? accountMap.get(rule.SourceAccountID) : null;
+                        return (
+                          <div key={rule.ID} className="entity-row">
+                            <div className="entity-main">
+                              <span
+                                className={`entity-icon ${isIncome ? 'entity-icon-emerald' : 'entity-icon-rose'}`}
+                              >
+                                {isIncome ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}
+                              </span>
+                              <div className="entity-info">
+                                <div className="entity-name-row">
+                                  <span className="entity-name">{rule.Description || 'Untitled rule'}</span>
+                                  <span className={`badge ${isIncome ? 'badge-emerald' : 'badge-rose'}`}>
+                                    {isIncome ? 'Income' : 'Expense'}
+                                  </span>
+                                  <CategoryBadge
+                                    categoryId={rule.CategoryID}
+                                    categoryObject={rule.Category}
+                                    lookup={categoryLookup}
+                                  />
+                                  {rule.IsActive === false && (
+                                    <span className="badge badge-neutral">Paused</span>
+                                  )}
+                                  <span className={`badge ${isPending ? 'badge-amber' : 'badge-neutral'}`}>
+                                    {isPending ? (
+                                      <>
+                                        <Clock size={11} />
+                                        Pending confirmation
+                                      </>
+                                    ) : (
+                                      `Scheduled · Day ${rule.DayOfMonth}`
+                                    )}
+                                  </span>
+                                </div>
+                                <span className="entity-sub">
+                                  {acc ? acc.Name : 'Unassigned account'} · Every month on the {getOrdinalDay(rule.DayOfMonth)}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="entity-end">
+                              <span className={`entity-amount ${isIncome ? 'text-emerald' : 'text-rose'}`}>
+                                {formatMoney(
+                                  isIncome ? Math.abs(rule.Amount) : -Math.abs(rule.Amount),
+                                  rule.Currency,
+                                  { showSign: true, hidden: hideBalances }
+                                )}
+                              </span>
+                              {isPending && (
+                                <button
+                                  type="button"
+                                  className="btn btn-emerald btn-sm"
+                                  onClick={() => handleConfirmRecurring(rule)}
+                                  disabled={isConfirming}
+                                >
+                                  {isConfirming ? (
+                                    <Loader2 size={13} className="animate-spin" />
+                                  ) : (
+                                    <Check size={14} />
+                                  )}
+                                  Confirm
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        {NAV_ITEMS.map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={`mobile-nav-item ${activeView === id ? 'active' : ''}`}
+            onClick={() => setActiveView(id)}
+            aria-current={activeView === id ? 'page' : undefined}
+          >
+            <Icon size={20} />
+            <span>{label}</span>
+            {id === 'recurring' && pendingRecurring.length > 0 && (
+              <span className="nav-badge">{pendingRecurring.length}</span>
+            )}
+          </button>
+        ))}
+      </nav>
+
+      {/* State-Isolated Modals */}
+      <AccountModal
+        isOpen={accountModalOpen}
+        onClose={() => setAccountModalOpen(false)}
+        editingAccount={editingAccount}
+        defaultCurrency={baseCurrency}
+        onSaved={(msg) => refreshAfterMutation(msg)}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <TargetModal
+        isOpen={targetModalOpen}
+        onClose={() => setTargetModalOpen(false)}
+        editingTarget={editingTarget}
+        defaultCurrency={baseCurrency}
+        onSaved={(msg) => refreshAfterMutation(msg)}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <TransactionModal
+        isOpen={transactionModalOpen}
+        onClose={() => setTransactionModalOpen(false)}
+        accounts={accounts}
+        targets={targets}
+        categories={visibleCategories}
+        defaultCurrency={baseCurrency}
+        initialPreset={transactionPreset}
+        onRequestCreateCategory={handleRequestCreateCategory}
+        onSaved={(msg) => refreshAfterMutation(msg)}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <RecurringModal
+        isOpen={recurringModalOpen}
+        onClose={() => setRecurringModalOpen(false)}
+        accounts={accounts}
+        categories={visibleCategories}
+        defaultCurrency={baseCurrency}
+        onRequestCreateCategory={handleRequestCreateCategory}
+        onSaved={(msg) => refreshAfterMutation(msg, { refreshRecurring: true })}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <CategoryModal
+        isOpen={categoryModalOpen}
+        onClose={handleCloseCategoryModal}
+        categories={categories}
+        availableIcons={availableIcons}
+        editingCategory={editingCategory}
+        initialParent={categoryInitialParent}
+        initialName={categoryInitialName}
+        defaultType={categoryModalDefaultType}
+        stacked={isCategoryModalStacked}
+        onSaved={handleCategorySaved}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(deleteTargetCategory)}
+        onClose={() => {
+          if (!deletingCategory) {
+            setDeleteTargetCategory(null);
+            setDeleteCategoryError('');
+          }
+        }}
+        title={
+          isDeletingCommonCategory
+            ? 'Hide Common Category'
+            : deleteTargetCategory?.Subcategories?.length > 0
+              ? `Delete "${deleteTargetCategory.Name}" and subcategories?`
+              : `Delete "${deleteTargetCategory?.Name || 'category'}"?`
+        }
+        message={
+          isDeletingCommonCategory
+            ? `Hides "${deleteTargetCategory?.Name || 'this common category'}" from your pickers. You can restore it anytime from the Hidden filter.`
+            : deleteTargetCategory?.Subcategories?.length > 0
+              ? `This removes "${deleteTargetCategory.Name}" and its ${deleteTargetCategory.Subcategories.length} ${
+                  deleteTargetCategory.Subcategories.length === 1 ? 'subcategory' : 'subcategories'
+                }. Past transactions and monthly rules will be preserved as Uncategorized.`
+              : `This removes "${deleteTargetCategory?.Name || 'this category'}". Past transactions and monthly rules using it will be preserved as Uncategorized.`
+        }
+        confirmLabel={isDeletingCommonCategory ? 'Hide Category' : 'Delete Category'}
+        loadingLabel={isDeletingCommonCategory ? 'Hiding…' : 'Deleting…'}
+        variant={isDeletingCommonCategory ? 'neutral' : 'danger'}
+        loading={deletingCategory}
+        error={deleteCategoryError}
+        onConfirm={handleConfirmDeleteCategory}
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

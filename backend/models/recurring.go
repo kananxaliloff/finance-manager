@@ -12,9 +12,13 @@ type RecurringTransaction struct {
 	SourceAccountID      *uint           `gorm:"null;index"`
 	DestinationAccountID *uint           `gorm:"null;index"`
 	TargetID             *uint           `gorm:"null;index"`
+	CategoryID           *uint           `gorm:"null;index"`
 	DayOfMonth           int             `gorm:"not null;default:1"`
 	IsActive             bool            `gorm:"default:true"`
 
 	// Foreign key relation to User
 	User User `gorm:"foreignKey:UserID"`
+
+	// Foreign key relation to Category
+	Category *Category `gorm:"foreignKey:CategoryID" json:"Category,omitempty"`
 }
