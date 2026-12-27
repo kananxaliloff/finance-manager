@@ -70,3 +70,20 @@ Use these patterns when designing, implementing, or reviewing features for **Fin
   - Confirming a pending recurring rule must execute inside a single DB transaction that verifies the rule has not already been confirmed for that billing period before inserting the ledger `Transaction` and advancing `NextRunDate` / `LastConfirmed`.
 - **Skipped / Missed Periods:**
   - Define clearly whether overdue unconfirmed months stay queued one-by-one or surface as a grouped pending list; never silently drop or duplicate occurrences.
+
+## 6. Category & Subcategory Taxonomy (Monarch, Copilot & Lunch Money)
+
+- **Unified Self-Referential Model (`max depth = 1`):**
+  - Model subcategories as first-class `Category` rows using a nullable `ParentID` referencing another top-level `Category` of the same `Type` (`EXPENSE` or `INCOME`).
+  - Cap hierarchy depth at **1 level** (Parent Category → Optional Subcategory). `Transaction.CategoryID` and `RecurringTransaction.CategoryID` point cleanly to either level, allowing both broad and granular tagging while keeping analytics rollups trivial (`parent + children`).
+- **Cross-Platform Vector Icons & Semantic Colors:**
+  - Store curated vector icon slugs (e.g., `utensils`, `shopping-cart`, `car`, `fuel`) and semantic color tokens (`emerald`, `sky`, `violet`, `amber`, `rose`, `indigo`, `cyan`, `orange`, `pink`, `slate`) so Web (`lucide-react`) and Mobile render identical visual cues.
+- **Keep Transfers Uncategorized:**
+  - Net-worth neutral `TRANSFER` and virtual target `ASSIGN` entries must remain uncategorized so internal movements never distort spending or income breakdowns.
+- **Non-Destructive Deletion:**
+  - Deleting a category or parent category must nullify `category_id = NULL` on linked transactions and recurring rules inside an atomic DB transaction before soft-deleting the category (and its child subcategories). Never delete historical ledger rows.
+
+## 7. Delivery & Git Discipline
+
+- Every new feature, fix, or refactor MUST start on a dedicated new git branch (`feat/<topic>`, `fix/<topic>`, `chore/<topic>`).
+- NEVER run `git commit` or `git push` without explicit user permission in the current turn. Always leave verified work uncommitted for review first.

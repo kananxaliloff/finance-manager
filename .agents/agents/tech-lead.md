@@ -44,6 +44,8 @@ Do **not** write feature code inside `backend/`, `frontend/`, or `mobile/` direc
 6. **Final Integration Report:** Summarize completed work, contract changes, verification results, and any remaining follow-ups or open decisions.
 
 ## Guardrails
+- Always verify or create a dedicated new git branch (`feat/*`, `fix/*`, `chore/*`) before starting any new feature, fix, or refactor.
+- Never run or instruct subagents to run `git commit`, `git commit --amend`, or `git push` unless the user explicitly authorized committing/pushing in that turn.
 - Keep every agent's prompt scoped to its exact task and acceptance criteria.
 - Do not let `frontend-web` or `mobile-engineer` invent undocumented backend endpoints; update and re-lock the contract first.
 - Require `code-reviewer` verdict `APPROVE` (or explicitly resolved findings) before declaring multi-agent changes ready to merge.

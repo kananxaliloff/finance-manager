@@ -50,3 +50,8 @@ Never edit files outside your assigned directory unless explicitly instructed by
 - **Mobile + Web Ready APIs:** Keep `/api/v1` stateless with Bearer JWT authentication. Support token refresh flows, pagination on transaction lists, `Idempotency-Key` headers for retry-safe mobile mutations, ISO-8601 UTC timestamps, and structured JSON errors (`{ "error": "...", "code": "..." }`).
 - **Fintech UI Polish:** Apply `font-variant-numeric: tabular-nums` to all monetary figures, format currencies consistently via `Intl.NumberFormat`, maintain WCAG AA contrast on dark surfaces, show inline validation/error states, and never use `window.alert()` for user-facing errors.
 - **Secrets & Environment Safety:** Never commit, log, or print secret values from `.env` files.
+
+## 5. Git Branching & Commit Policy (Mandatory)
+
+- **New Branch Per Task:** Every new feature, bug fix, refactor, or change MUST start on a dedicated new git branch (`feat/<topic>`, `fix/<topic>`, `chore/<topic>`). Never implement new tasks directly on `main` or append unrelated tasks onto a completed branch.
+- **Never Commit or Push Without Explicit Permission:** NEVER run `git commit`, `git commit --amend`, or `git push` unless the user explicitly gives permission in the current request. Always leave finished, verified changes uncommitted in the working tree for user review first.

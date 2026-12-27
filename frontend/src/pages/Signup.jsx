@@ -1,45 +1,49 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Mail, Lock, UserPlus, Activity } from 'lucide-react';
+import { Mail, Lock, Eye, EyeOff, UserPlus, Wallet, AlertCircle, Loader2 } from 'lucide-react';
+import { apiRequest } from '../api/client';
 
 export default function Signup() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
 
-  const handleSignup = async (e) => {
-    e.preventDefault();
+  const handleSignup = async (event) => {
+    event.preventDefault();
     setError('');
 
-    // Pre-flight check: ensure passwords match before sending to backend
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
+      setError('Please fill in all required fields.');
+      return;
+    }
+
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
+    }
+
     if (password !== confirmPassword) {
-      setError("Passwords don't match!");
+      setError("Passwords don't match.");
       return;
     }
 
     setLoading(true);
-
     try {
-      const response = await fetch('/api/v1/auth/register', {
+      await apiRequest('/api/v1/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        auth: false,
+        body: { email: trimmedEmail, password },
       });
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to create account');
-      }
-
-      // Automatically redirect to login page after successful registration
       navigate('/login');
-      
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Failed to create account.');
     } finally {
       setLoading(false);
     }
@@ -49,70 +53,123 @@ export default function Signup() {
     <div className="auth-container">
       <div className="auth-card animate-fade-in">
         <div className="auth-header">
-          <Activity size={48} color="var(--primary)" style={{margin: '0 auto 1rem'}} />
+          <div className="auth-brand">
+            <span className="brand-mark" aria-hidden="true">
+              <Wallet size={18} />
+            </span>
+            <span className="brand-title">Finance Manager</span>
+          </div>
           <h1>Create Account</h1>
-          <p>Join us to take control of your actual money</p>
+          <p>Start separating your actual balances from assigned goals</p>
         </div>
 
-        {error && <div className="error-message">{error}</div>}
-
-        <form onSubmit={handleSignup}>
-          <div className="form-group">
-            <label className="form-label">Email Address</label>
-            <div className="input-wrapper">
-              <Mail className="input-icon" size={20} />
-              <input 
-                type="email" 
-                className="form-input" 
-                placeholder="you@example.com" 
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required 
-              />
-            </div>
+        {error && (
+          <div className="error-banner" role="alert">
+            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{error}</span>
           </div>
+        )}
 
-          <div className="form-group">
-            <label className="form-label">Password</label>
-            <div className="input-wrapper">
-              <Lock className="input-icon" size={20} />
-              <input 
-                type="password" 
-                className="form-input" 
-                placeholder="••••••••" 
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required 
-              />
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">Confirm Password</label>
-            <div className="input-wrapper">
-              <Lock className="input-icon" size={20} />
-              <input 
-                type="password" 
-                className="form-input" 
-                placeholder="••••••••" 
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                required 
-              />
-            </div>
-          </div>
-
-          <button type="submit" className="btn-primary" disabled={loading}>
-            {loading ? 'Creating...' : (
-              <span style={{display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'}}>
-                Sign Up <UserPlus size={20} />
+        <form onSubmit={handleSignup} className="auth-form" noValidate>
+          <div className="form-field">
+            <label htmlFor="signup-email" className="field-label">
+              Email Address
+            </label>
+            <div className="input-icon-wrap">
+              <span className="input-icon" aria-hidden="true">
+                <Mail size={16} />
               </span>
+              <input
+                id="signup-email"
+                type="email"
+                className="input input-with-icon"
+                placeholder="you@example.com"
+                autoComplete="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                required
+              />
+            </div>
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="signup-password" className="field-label">
+              Password
+            </label>
+            <div className="input-icon-wrap">
+              <span className="input-icon" aria-hidden="true">
+                <Lock size={16} />
+              </span>
+              <input
+                id="signup-password"
+                type={showPassword ? 'text' : 'password'}
+                className="input input-with-icon input-with-right-icon"
+                placeholder="Create a password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+              />
+              <button
+                type="button"
+                className="input-icon-right"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="signup-confirm" className="field-label">
+              Confirm Password
+            </label>
+            <div className="input-icon-wrap">
+              <span className="input-icon" aria-hidden="true">
+                <Lock size={16} />
+              </span>
+              <input
+                id="signup-confirm"
+                type={showConfirmPassword ? 'text' : 'password'}
+                className="input input-with-icon input-with-right-icon"
+                placeholder="Repeat your password"
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                required
+              />
+              <button
+                type="button"
+                className="input-icon-right"
+                onClick={() => setShowConfirmPassword((prev) => !prev)}
+                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+              >
+                {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" className="btn btn-primary btn-block" disabled={loading}>
+            {loading ? (
+              <>
+                <Loader2 size={16} className="animate-spin" />
+                Creating Account…
+              </>
+            ) : (
+              <>
+                Sign Up
+                <UserPlus size={16} />
+              </>
             )}
           </button>
         </form>
 
         <div className="auth-footer">
-          Already have an account? <Link to="/login" className="auth-link">Sign in instead</Link>
+          Already have an account?{' '}
+          <Link to="/login" className="auth-link">
+            Sign in instead
+          </Link>
         </div>
       </div>
     </div>

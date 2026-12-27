@@ -1,12 +1,14 @@
 package controllers
 
 import (
+	"errors"
 	"finance-manager-backend/database"
 	"finance-manager-backend/models"
 	"finance-manager-backend/utils"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 type CreateAccountInput struct {
@@ -216,7 +218,11 @@ func UpdateAccount(c *gin.Context) {
 		updates["type"] = *input.Type
 	}
 	if input.CardNumber != nil {
-		updates["card_number"] = *input.CardNumber
+		if *input.CardNumber == "" {
+			updates["card_number"] = nil
+		} else {
+			updates["card_number"] = *input.CardNumber
+		}
 	}
 
 	if err := database.DB.Model(&account).Updates(updates).Error; err != nil {
@@ -271,7 +277,11 @@ func UpdateTarget(c *gin.Context) {
 		updates["type"] = *input.Type
 	}
 	if input.Note != nil {
-		updates["note"] = *input.Note
+		if *input.Note == "" {
+			updates["note"] = nil
+		} else {
+			updates["note"] = *input.Note
+		}
 	}
 
 	if err := database.DB.Model(&target).Updates(updates).Error; err != nil {
@@ -388,6 +398,15 @@ func GetDashboard(c *gin.Context) {
 	})
 }
 
+var (
+	errSourceAccountNotFound      = errors.New("source account not found")
+	errDestinationAccountNotFound = errors.New("destination account not found")
+	errTargetNotFound             = errors.New("target not found")
+	errCrossCurrencyTransfer      = errors.New("Cross-currency transfers are not supported yet; both accounts must share the same currency")
+	errAccountCurrencyMismatch    = errors.New("transaction currency must match account currency")
+	errTargetCurrencyMismatch     = errors.New("transaction currency must match target currency")
+)
+
 // CreateTransaction adds a new transaction and updates balances
 func CreateTransaction(c *gin.Context) {
 	userID, exists := c.Get("userID")
@@ -402,16 +421,47 @@ func CreateTransaction(c *gin.Context) {
 		return
 	}
 
+	if input.Amount <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Transaction amount must be greater than zero"})
+		return
+	}
+
+	switch input.Type {
+	case models.Income, models.Expense:
+		if input.SourceAccountID == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Source account is required for income and expense transactions"})
+			return
+		}
+		if input.DestinationAccountID != nil || input.TargetID != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Destination account and target are not allowed for income and expense transactions"})
+			return
+		}
+	case models.Transfer:
+		isAccountTransfer := input.SourceAccountID != nil && input.DestinationAccountID != nil && input.TargetID == nil
+		isTargetAllocation := input.SourceAccountID == nil && input.DestinationAccountID == nil && input.TargetID != nil
+		if !isAccountTransfer && !isTargetAllocation {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Transfer must specify either both source and destination accounts or a target only"})
+			return
+		}
+		if isAccountTransfer && *input.SourceAccountID == *input.DestinationAccountID {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Source and destination accounts must be different"})
+			return
+		}
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid transaction type"})
+		return
+	}
+
 	var uid uint
 	switch v := userID.(type) {
 	case float64:
 		uid = uint(v)
 	case uint:
 		uid = v
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Invalid user ID type"})
+		return
 	}
-
-	// Start a transaction to ensure atomic updates
-	tx := database.DB.Begin()
 
 	transaction := models.Transaction{
 		UserID:               uid,
@@ -424,19 +474,77 @@ func CreateTransaction(c *gin.Context) {
 		TargetID:             input.TargetID,
 	}
 
-	if err := tx.Create(&transaction).Error; err != nil {
-		tx.Rollback()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create transaction"})
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		switch input.Type {
+		case models.Income, models.Expense:
+			var sourceAcc models.Account
+			if err := tx.Select("id", "currency").Where("id = ? AND user_id = ?", *input.SourceAccountID, uid).First(&sourceAcc).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return errSourceAccountNotFound
+				}
+				return err
+			}
+			if input.Currency != sourceAcc.Currency {
+				return errAccountCurrencyMismatch
+			}
+		case models.Transfer:
+			if input.TargetID != nil {
+				var target models.Target
+				if err := tx.Select("id", "currency").Where("id = ? AND user_id = ?", *input.TargetID, uid).First(&target).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return errTargetNotFound
+					}
+					return err
+				}
+				if input.Currency != target.Currency {
+					return errTargetCurrencyMismatch
+				}
+			} else {
+				var sourceAcc models.Account
+				if err := tx.Select("id", "currency").Where("id = ? AND user_id = ?", *input.SourceAccountID, uid).First(&sourceAcc).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return errSourceAccountNotFound
+					}
+					return err
+				}
+				var destAcc models.Account
+				if err := tx.Select("id", "currency").Where("id = ? AND user_id = ?", *input.DestinationAccountID, uid).First(&destAcc).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return errDestinationAccountNotFound
+					}
+					return err
+				}
+				if sourceAcc.Currency != destAcc.Currency {
+					return errCrossCurrencyTransfer
+				}
+				if input.Currency != sourceAcc.Currency {
+					return errAccountCurrencyMismatch
+				}
+			}
+		}
+
+		return tx.Create(&transaction).Error
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, errSourceAccountNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "Source account not found"})
+		case errors.Is(err, errDestinationAccountNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "Destination account not found"})
+		case errors.Is(err, errTargetNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "Target not found"})
+		case errors.Is(err, errCrossCurrencyTransfer):
+			c.JSON(http.StatusBadRequest, gin.H{"error": errCrossCurrencyTransfer.Error()})
+		case errors.Is(err, errAccountCurrencyMismatch):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Transaction currency must match account currency"})
+		case errors.Is(err, errTargetCurrencyMismatch):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Transaction currency must match target currency"})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create transaction"})
+		}
 		return
 	}
 
-	if err := tx.Create(&transaction).Error; err != nil {
-		tx.Rollback()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create transaction"})
-		return
-	}
-
-	tx.Commit()
 	c.JSON(http.StatusCreated, gin.H{"transactionId": transaction.ID})
 }
 
