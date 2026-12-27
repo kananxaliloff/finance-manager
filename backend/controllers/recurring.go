@@ -43,6 +43,11 @@ func CreateRecurring(c *gin.Context) {
 		return
 	}
 
+	if isLoanTxType(input.Type) {
+		jsonError(c, http.StatusBadRequest, "LOAN_TYPE_DISALLOWED", "Loan transactions must be created via the /loans endpoints")
+		return
+	}
+
 	if input.Amount <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Recurring transaction amount must be greater than zero"})
 		return

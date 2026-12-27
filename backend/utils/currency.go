@@ -45,6 +45,26 @@ func FetchRates() error {
 	return nil
 }
 
+// SetRatesForTest injects exchange rates into the in-memory cache for offline tests.
+func SetRatesForTest(rates map[string]float64) {
+	copied := make(map[string]float64, len(rates))
+	for k, v := range rates {
+		copied[strings.ToUpper(strings.TrimSpace(k))] = v
+	}
+	cacheMutex.Lock()
+	ratesCache = copied
+	lastFetch = time.Now()
+	cacheMutex.Unlock()
+}
+
+// ResetRatesForTest clears the in-memory exchange rate cache.
+func ResetRatesForTest() {
+	cacheMutex.Lock()
+	ratesCache = nil
+	lastFetch = time.Time{}
+	cacheMutex.Unlock()
+}
+
 // ConvertCurrency converts an amount from one currency to another using the cached rates
 func ConvertCurrency(amount float64, fromCurrency string, toCurrency string) (float64, error) {
 	fromCurrency = strings.ToUpper(fromCurrency)

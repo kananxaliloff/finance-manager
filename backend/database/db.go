@@ -37,8 +37,10 @@ func ConnectDB() {
 		&models.CategoryIcon{},
 		&models.Category{},
 		&models.UserCategoryOverride{},
+		&models.Loan{},
 		&models.Transaction{},
 		&models.RecurringTransaction{},
+		&models.IdempotencyKey{},
 	); err != nil {
 		log.Printf("Warning: AutoMigrate error: %v", err)
 	}

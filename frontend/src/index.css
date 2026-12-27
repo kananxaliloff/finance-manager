@@ -2577,6 +2577,664 @@ button.input-icon-right:hover {
 }
 
 /* ==========================================================================
+   Reconciliation, Monthly Cashflow & Loans
+   ========================================================================== */
+
+.modal-callout-emerald {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: #a7f3d0;
+}
+
+.reconcile-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-lg);
+  background: rgba(9, 13, 22, 0.65);
+  border: 1px solid var(--border);
+}
+
+.reconcile-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.reconcile-summary-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.reconcile-summary-value {
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-main);
+}
+
+.reconcile-summary-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Nav Badge Variants & Adjustment Pill */
+.nav-badge-sky {
+  background: var(--sky-soft);
+  border-color: var(--sky-border);
+  color: #7dd3fc;
+}
+
+.nav-badge-rose {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: #fda4af;
+}
+
+.badge-adj {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 0.4rem;
+  border-radius: var(--radius-full);
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: #fcd34d;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* Monthly Cashflow Card */
+.cashflow-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.month-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 3px;
+  border-radius: var(--radius-full);
+  background: rgba(9, 13, 22, 0.75);
+  border: 1px solid var(--border-subtle);
+}
+
+.month-stepper-label {
+  min-width: 82px;
+  text-align: center;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-main);
+  padding: 0 0.25rem;
+  white-space: nowrap;
+}
+
+.cashflow-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.cashflow-stat-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.9rem 1rem;
+  border-radius: var(--radius-lg);
+  background: rgba(9, 13, 22, 0.52);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.cashflow-stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.cashflow-stat-value {
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+  color: var(--text-main);
+}
+
+.cashflow-stat-sub {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+/* Burn-Rate Pacing Bar */
+.pacing-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.pacing-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  flex-wrap: wrap;
+  font-size: 0.78125rem;
+  color: var(--text-muted);
+}
+
+.pacing-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.07);
+  overflow: visible;
+}
+
+.pacing-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  transition: width 350ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pacing-fill.is-on-pace {
+  background: linear-gradient(90deg, #059669, #34d399);
+}
+
+.pacing-fill.is-ahead {
+  background: linear-gradient(90deg, #d97706, #fbbf24);
+}
+
+.pacing-fill.is-over {
+  background: linear-gradient(90deg, #e11d48, #fb7185);
+}
+
+.pacing-marker {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  border-radius: 1px;
+  background: rgba(248, 250, 252, 0.92);
+  box-shadow: 0 0 0 2px rgba(9, 13, 22, 0.65);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* Tracked vs Drift Mini-Bar */
+.drift-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: rgba(9, 13, 22, 0.42);
+  border: 1px solid var(--border-subtle);
+}
+
+.drift-bar {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.drift-seg-tracked {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width 300ms ease;
+}
+
+.drift-seg-adjust {
+  display: block;
+  height: 100%;
+  background: var(--amber);
+  transition: width 300ms ease;
+}
+
+.drift-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.drift-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.drift-pill-amber {
+  color: #fde68a;
+}
+
+.drift-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+.drift-dot-tracked {
+  background: var(--primary);
+}
+
+.drift-dot-adjust {
+  background: var(--amber);
+}
+
+/* Cashflow Top Categories List */
+.cashflow-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.cashflow-cat-item {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+  background: rgba(9, 13, 22, 0.36);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.cashflow-cat-row {
+  width: 100%;
+  padding: 0.65rem 0.8rem;
+  text-align: left;
+  transition: background-color var(--ease-fast);
+}
+
+.cashflow-cat-row.is-clickable {
+  cursor: pointer;
+}
+
+.cashflow-cat-row.is-clickable:hover {
+  background: rgba(30, 41, 59, 0.52);
+}
+
+.cashflow-cat-main {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-width: 0;
+}
+
+.cashflow-cat-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+.cashflow-cat-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.cashflow-cat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.cashflow-cat-name {
+  font-size: 0.84375rem;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.cashflow-cat-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cashflow-cat-amount {
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.cashflow-cat-bar-track {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.cashflow-cat-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--cat-solid, var(--primary));
+  transition: width 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.cashflow-cat-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform var(--ease-fast);
+}
+
+.cashflow-cat-chevron.is-expanded {
+  transform: rotate(180deg);
+}
+
+.cashflow-subcat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.55rem 0.85rem 0.7rem 3.2rem;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(9, 13, 22, 0.35);
+}
+
+.cashflow-subcat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.78125rem;
+  color: var(--text-secondary);
+}
+
+.cashflow-subcat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cashflow-subcat-label svg {
+  color: var(--cat-fg, var(--text-muted));
+  flex-shrink: 0;
+}
+
+.cashflow-subcat-values {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Compact Receivables Strip on Overview */
+.receivables-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.95rem 1.2rem;
+  border-radius: var(--radius-xl);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.08), var(--bg-card));
+  border: 1px solid var(--sky-border);
+  box-shadow: var(--shadow-card);
+  flex-wrap: wrap;
+}
+
+.receivables-strip-main {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.receivables-strip-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.receivables-strip-value {
+  font-size: 1.0625rem;
+  font-weight: 700;
+}
+
+/* Loans View */
+.loans-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.loans-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.loan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+  padding: 1.2rem 1.25rem;
+  border-radius: var(--radius-xl);
+  background: var(--bg-card);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+  transition: border-color var(--ease-fast), background-color var(--ease-fast);
+}
+
+.loan-card:hover {
+  border-color: var(--border);
+  background: var(--bg-card-hover);
+}
+
+.loan-card.is-overdue {
+  border-color: var(--rose-border);
+}
+
+.loan-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.loan-note {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-md);
+  background: rgba(9, 13, 22, 0.42);
+  border: 1px solid var(--border-subtle);
+}
+
+.loan-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.loan-amount-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.loan-amount-label {
+  display: block;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.loan-amount-value {
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.15;
+}
+
+.loan-progress-track {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.loan-progress-repaid {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #059669, #34d399);
+  transition: width 300ms ease;
+}
+
+.loan-progress-writeoff {
+  display: block;
+  height: 100%;
+  background: var(--rose);
+  transition: width 300ms ease;
+}
+
+.loan-progress-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.loan-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.loan-history-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background: rgba(9, 13, 22, 0.55);
+  border: 1px solid var(--border-subtle);
+}
+
+.loan-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.loan-history-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.loan-history-item:first-child {
+  padding-top: 0;
+}
+
+.loan-history-main {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.loan-history-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.loan-history-desc {
+  font-size: 0.8125rem;
+  color: var(--text-main);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loan-history-meta {
+  font-size: 0.71875rem;
+  color: var(--text-muted);
+}
+
+.loan-history-amount {
+  font-size: 0.84375rem;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
 
@@ -2596,6 +3254,14 @@ button.input-icon-right:hover {
 
   .category-groups-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .loans-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .loans-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -2624,10 +3290,10 @@ button.input-icon-right:hover {
     bottom: 0;
     z-index: 40;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     align-items: stretch;
-    gap: 0.2rem;
-    padding: 0.45rem 0.4rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
+    gap: 0.15rem;
+    padding: 0.45rem 0.3rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
     background: rgba(11, 16, 28, 0.94);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
@@ -2704,6 +3370,18 @@ button.input-icon-right:hover {
 
   .kpi-side-stack {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cashflow-stats-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .loans-summary-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cashflow-subcat-list {
+    padding-left: 1.5rem;
   }
 
   .form-row,
@@ -2802,21 +3480,26 @@ button.input-icon-right:hover {
   }
 }
 
-@media (max-width: 390px) {
+@media (max-width: 420px) {
   .mobile-bottom-nav {
-    gap: 0.125rem;
-    padding-left: 0.25rem;
-    padding-right: 0.25rem;
+    gap: 0.1rem;
+    padding-left: 0.2rem;
+    padding-right: 0.2rem;
   }
 
   .mobile-nav-item {
     font-size: 0.625rem;
-    padding: 0.3rem 0.125rem;
+    padding: 0.3rem 0.1rem;
+    gap: 0.15rem;
   }
 
   .mobile-nav-item svg {
     width: 18px;
     height: 18px;
+  }
+
+  .mobile-nav-item .nav-badge {
+    right: calc(50% - 17px);
   }
 }
 

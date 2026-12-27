@@ -8,8 +8,8 @@ import (
 )
 
 func TestDefaultCategoryIcons(t *testing.T) {
-	if len(database.DefaultCategoryIcons) != 75 {
-		t.Fatalf("expected 75 DefaultCategoryIcons, got %d", len(database.DefaultCategoryIcons))
+	if len(database.DefaultCategoryIcons) != 76 {
+		t.Fatalf("expected 76 DefaultCategoryIcons, got %d", len(database.DefaultCategoryIcons))
 	}
 
 	allowedGroups := map[string]bool{
@@ -23,7 +23,7 @@ func TestDefaultCategoryIcons(t *testing.T) {
 		"Family & Pets":    true,
 	}
 
-	seenSlugs := make(map[string]bool, 75)
+	seenSlugs := make(map[string]bool, 76)
 	for i, ic := range database.DefaultCategoryIcons {
 		expectedOrder := i + 1
 		if ic.SortOrder != expectedOrder {
@@ -54,8 +54,8 @@ func TestCommonCategoriesCatalog(t *testing.T) {
 
 	var expenseParents, incomeParents int
 	var expenseSubs, incomeSubs int
-	seenSlugs := make(map[string]bool, 98)
-	seenParents := make(map[string]bool, 22)
+	seenSlugs := make(map[string]bool, 101)
+	seenParents := make(map[string]bool, 24)
 
 	for _, sc := range database.CommonCategoriesCatalog {
 		if sc.Slug == "" || len(sc.Slug) > 100 || !iconSlugRegex.MatchString(sc.Slug) {
@@ -121,14 +121,14 @@ func TestCommonCategoriesCatalog(t *testing.T) {
 		}
 	}
 
-	if expenseParents != 16 || incomeParents != 6 {
-		t.Fatalf("expected 16 EXPENSE and 6 INCOME parents, got %d and %d", expenseParents, incomeParents)
+	if expenseParents != 17 || incomeParents != 7 {
+		t.Fatalf("expected 17 EXPENSE and 7 INCOME parents, got %d and %d", expenseParents, incomeParents)
 	}
-	if expenseSubs != 59 || incomeSubs != 17 {
-		t.Fatalf("expected 59 EXPENSE and 17 INCOME subcategories, got %d and %d", expenseSubs, incomeSubs)
+	if expenseSubs != 60 || incomeSubs != 17 {
+		t.Fatalf("expected 60 EXPENSE and 17 INCOME subcategories, got %d and %d", expenseSubs, incomeSubs)
 	}
-	if len(seenSlugs) != 98 {
-		t.Fatalf("expected 98 unique slugs across CommonCategoriesCatalog, got %d", len(seenSlugs))
+	if len(seenSlugs) != 101 {
+		t.Fatalf("expected 101 unique slugs across CommonCategoriesCatalog, got %d", len(seenSlugs))
 	}
 }
 

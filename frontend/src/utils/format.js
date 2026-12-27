@@ -82,3 +82,55 @@ export function getOrdinalDay(day) {
       return `${n}th`;
   }
 }
+
+export function formatPercent(val, { showSign = false, decimals = 0 } = {}) {
+  if (val === null || val === undefined || val === '') return '—';
+  const numeric = Number(val);
+  if (!Number.isFinite(numeric)) return '—';
+
+  const fixed = numeric.toFixed(decimals);
+  const absNum = Math.abs(numeric);
+  const absStr = absNum.toFixed(decimals);
+
+  if (Number(fixed) < 0) {
+    return `−${absStr}%`;
+  }
+  if (showSign && Number(fixed) > 0) {
+    return `+${absStr}%`;
+  }
+  return `${absStr}%`;
+}
+
+const yearMonthFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
+export function getCurrentYearMonth() {
+  const now = new Date();
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+export function formatYearMonth(ym) {
+  if (!ym || typeof ym !== 'string') return '—';
+  const match = /^(\d{4})-(\d{2})$/.exec(ym.trim());
+  if (!match) return ym;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return ym;
+  return yearMonthFormatter.format(new Date(Date.UTC(year, month - 1, 1)));
+}
+
+export function shiftYearMonth(ym, deltaMonths = 0) {
+  const base = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim())
+    ? ym.trim()
+    : getCurrentYearMonth();
+  const [yStr, mStr] = base.split('-');
+  const date = new Date(Date.UTC(Number(yStr), Number(mStr) - 1 + Number(deltaMonths || 0), 1));
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}

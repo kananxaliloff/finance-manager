@@ -74,6 +74,7 @@ import {
   Music,
   Baby,
   PiggyBank,
+  Scale,
 } from 'lucide-react';
 
 const RAW_CATEGORY_ICONS = [
@@ -157,6 +158,7 @@ const RAW_CATEGORY_ICONS = [
   { slug: 'trending-up', label: 'Investments', groupName: 'Finance & Income', Icon: TrendingUp },
   { slug: 'coins', label: 'Dividends', groupName: 'Finance & Income', Icon: Coins },
   { slug: 'rotate-ccw', label: 'Refund', groupName: 'Finance & Income', Icon: RotateCcw },
+  { slug: 'scale', label: 'Balance Adjustment', groupName: 'Finance & Income', Icon: Scale },
   { slug: 'piggy-bank', label: 'Savings', groupName: 'Finance & Income', Icon: PiggyBank },
   { slug: 'tag', label: 'General', groupName: 'Finance & Income', Icon: Tag },
   { slug: 'package', label: 'Package', groupName: 'Finance & Income', Icon: Package },

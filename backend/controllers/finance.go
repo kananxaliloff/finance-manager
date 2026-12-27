@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -15,7 +16,7 @@ import (
 
 type CreateAccountInput struct {
 	Name       string             `json:"name" binding:"required"`
-	Balance    float64            `json:"balance" binding:"required"`
+	Balance    float64            `json:"balance"`
 	Currency   string             `json:"currency" binding:"required"`
 	Type       models.AccountType `json:"type" binding:"required"`
 	CardNumber *string            `json:"cardNumber" binding:"omitempty"`
@@ -81,40 +82,53 @@ func CreateAccount(c *gin.Context) {
 		return
 	}
 
+	currency := strings.ToUpper(strings.TrimSpace(input.Currency))
+	if !utils.IsSupportedCurrency(currency) {
+		jsonError(c, http.StatusBadRequest, "INVALID_CURRENCY", "Unsupported currency; supported currencies are AZN, USD, EUR")
+		return
+	}
+
+	balanceMinor, err := utils.ValidateMoneyAmount(input.Balance, true, false)
+	if err != nil {
+		jsonError(c, http.StatusBadRequest, "INVALID_AMOUNT", err.Error())
+		return
+	}
+
 	account := models.Account{
 		UserID:     uid,
 		Name:       input.Name,
 		Balance:    0, // Start at 0 for ledger tracking
-		Currency:   input.Currency,
+		Currency:   currency,
 		Type:       input.Type,
 		CardNumber: input.CardNumber,
 	}
 
-	tx := database.DB.Begin()
-	if err := tx.Create(&account).Error; err != nil {
-		tx.Rollback()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create account"})
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&account).Error; err != nil {
+			return err
+		}
+
+		// Create initial balance transaction if amount > 0
+		if balanceMinor > 0 {
+			transaction := models.Transaction{
+				UserID:           uid,
+				Amount:           utils.FromMinorUnits(balanceMinor),
+				Currency:         currency,
+				Type:             models.Income,
+				Description:      "Initial Balance",
+				SourceAccountID:  &account.ID,
+				IsInitialBalance: true,
+			}
+			if err := tx.Create(&transaction).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		jsonError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to create account")
 		return
 	}
 
-	// Create initial balance transaction if amount > 0
-	if input.Balance > 0 {
-		transaction := models.Transaction{
-			UserID:          uid,
-			Amount:          input.Balance,
-			Currency:        input.Currency,
-			Type:            models.Income,
-			Description:     "Initial Balance",
-			SourceAccountID: &account.ID,
-		}
-		if err := tx.Create(&transaction).Error; err != nil {
-			tx.Rollback()
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create initial transaction"})
-			return
-		}
-	}
-
-	tx.Commit()
 	c.JSON(http.StatusCreated, gin.H{"accountId": account.ID})
 }
 
@@ -179,57 +193,91 @@ func CreateTarget(c *gin.Context) {
 
 // UpdateAccount modifies an existing account
 func UpdateAccount(c *gin.Context) {
-	userID, exists := c.Get("userID")
-	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+	uid, ok := extractUserID(c)
+	if !ok {
 		return
 	}
 
-	var uid uint
-	switch v := userID.(type) {
-	case float64:
-		uid = uint(v)
-	case uint:
-		uid = v
-	}
-
-	id := c.Param("id")
-	var account models.Account
-	if err := database.DB.Where("id = ? AND user_id = ?", id, uid).First(&account).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "Account not found"})
+	id64, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id64 == 0 {
+		jsonError(c, http.StatusBadRequest, "INVALID_ACCOUNT_ID", "Invalid account ID")
 		return
 	}
+	accountID := uint(id64)
 
 	var input UpdateAccountInput
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		jsonError(c, http.StatusBadRequest, "INVALID_INPUT", err.Error())
 		return
 	}
 
-	updates := make(map[string]interface{})
-	if input.Name != nil {
-		updates["name"] = *input.Name
-	}
-	if input.Currency != nil {
-		updates["currency"] = *input.Currency
-		// If user changes currency, we should also update the currency of the initial balance transaction if it exists
-		database.DB.Model(&models.Transaction{}).
-			Where("user_id = ? AND source_account_id = ? AND description = ?", uid, account.ID, "Initial Balance").
-			Update("currency", *input.Currency)
-	}
-	if input.Type != nil {
-		updates["type"] = *input.Type
-	}
-	if input.CardNumber != nil {
-		if *input.CardNumber == "" {
-			updates["card_number"] = nil
-		} else {
-			updates["card_number"] = *input.CardNumber
+	var account models.Account
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", accountID, uid).First(&account).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return newHTTPError(http.StatusNotFound, "ACCOUNT_NOT_FOUND", "Account not found")
+			}
+			return err
 		}
-	}
 
-	if err := database.DB.Model(&account).Updates(updates).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update account"})
+		updates := make(map[string]interface{})
+		if input.Name != nil {
+			updates["name"] = *input.Name
+		}
+		if input.Currency != nil {
+			newCurr := strings.ToUpper(strings.TrimSpace(*input.Currency))
+			if !utils.IsSupportedCurrency(newCurr) {
+				return newHTTPError(http.StatusBadRequest, "INVALID_CURRENCY", "Unsupported currency; supported currencies are AZN, USD, EUR")
+			}
+			if newCurr != account.Currency {
+				var nonInitCount int64
+				if err := tx.Model(&models.Transaction{}).
+					Where(
+						"user_id = ? AND (source_account_id = ? OR destination_account_id = ?) AND NOT (is_initial_balance = ? OR (type = ? AND category_id IS NULL AND is_adjustment = ? AND description = ?))",
+						uid, account.ID, account.ID, true, models.Income, false, "Initial Balance",
+					).
+					Count(&nonInitCount).Error; err != nil {
+					return err
+				}
+				if nonInitCount > 0 {
+					return newHTTPError(http.StatusConflict, "ACCOUNT_HAS_TRANSACTIONS", "Cannot change currency of an account that has transactions")
+				}
+				updates["currency"] = newCurr
+				if err := tx.Model(&models.Transaction{}).
+					Where(
+						"user_id = ? AND source_account_id = ? AND (is_initial_balance = ? OR (type = ? AND category_id IS NULL AND is_adjustment = ? AND description = ?))",
+						uid, account.ID, true, models.Income, false, "Initial Balance",
+					).
+					Update("currency", newCurr).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if input.Type != nil {
+			updates["type"] = *input.Type
+		}
+		if input.CardNumber != nil {
+			if *input.CardNumber == "" {
+				updates["card_number"] = nil
+			} else {
+				updates["card_number"] = *input.CardNumber
+			}
+		}
+
+		if len(updates) > 0 {
+			if err := tx.Model(&account).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Where("id = ? AND user_id = ?", accountID, uid).First(&account).Error
+	})
+	if err != nil {
+		var he *httpError
+		if errors.As(err, &he) {
+			jsonError(c, he.Status, he.Code, he.Message)
+			return
+		}
+		jsonError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to update account")
 		return
 	}
 
@@ -312,90 +360,119 @@ func GetDashboard(c *gin.Context) {
 	}
 
 	// Default base currency is AZN
-	baseCurrency := c.DefaultQuery("baseCurrency", "AZN")
+	baseCurrency := strings.ToUpper(strings.TrimSpace(c.DefaultQuery("baseCurrency", "AZN")))
+	if !utils.IsSupportedCurrency(baseCurrency) {
+		jsonError(c, http.StatusBadRequest, "INVALID_CURRENCY", "Unsupported currency; supported currencies are AZN, USD, EUR")
+		return
+	}
 
 	var accounts []models.Account
 	if err := database.DB.Where("user_id = ?", uid).Find(&accounts).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch accounts"})
+		jsonError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to fetch accounts")
 		return
 	}
 
 	var targets []models.Target
 	if err := database.DB.Where("user_id = ?", uid).Find(&targets).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch targets"})
+		jsonError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to fetch targets")
 		return
 	}
 
-	var transactions []models.Transaction
-	if err := database.DB.Where("user_id = ?", uid).Find(&transactions).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch transactions"})
+	accountBalancesMinor, targetBalancesMinor, err := computeLedgerBalancesMinor(database.DB, uid)
+	if err != nil {
+		jsonError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to compute ledger balances")
 		return
 	}
 
-	// Ledger Calculation
-	accountBalances := make(map[uint]float64)
-	targetBalances := make(map[uint]float64)
+	var totalActualMinor int64
+	var totalAssignedMinor int64
 
-	for _, t := range transactions {
-		switch t.Type {
-		case models.Income:
-			if t.SourceAccountID != nil {
-				accountBalances[*t.SourceAccountID] += t.Amount
-			}
-		case models.Expense:
-			if t.SourceAccountID != nil {
-				accountBalances[*t.SourceAccountID] -= t.Amount
-			}
-		case models.Transfer:
-			if t.SourceAccountID != nil {
-				accountBalances[*t.SourceAccountID] -= t.Amount
-			}
-			if t.DestinationAccountID != nil {
-				accountBalances[*t.DestinationAccountID] += t.Amount
-			}
-			if t.TargetID != nil {
-				targetBalances[*t.TargetID] += t.Amount
-			}
-		}
-	}
-
-	var totalActualMoney float64 = 0
-	var totalAssignedTargets float64 = 0
-
-	// Sum Accounts in Base Currency
+	// Sum Accounts in Base Currency using integer minor units
 	for i := range accounts {
-		// Override balance with ledger calculation
-		accounts[i].Balance = accountBalances[accounts[i].ID]
-		
-		converted, err := utils.ConvertCurrency(accounts[i].Balance, accounts[i].Currency, baseCurrency)
+		balMinor := accountBalancesMinor[accounts[i].ID]
+		accounts[i].Balance = utils.FromMinorUnits(balMinor)
+
+		convertedMinor, err := utils.ConvertToMinorUnits(accounts[i].Balance, accounts[i].Currency, baseCurrency)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Currency conversion error: " + err.Error()})
+			jsonError(c, http.StatusServiceUnavailable, "FX_RATES_UNAVAILABLE", "Currency conversion error: "+err.Error())
 			return
 		}
-		totalActualMoney += converted
+		totalActualMinor += convertedMinor
 	}
 
-	// Sum Targets in Base Currency
+	// Sum Targets in Base Currency using integer minor units
 	for i := range targets {
-		// Override assigned amount with ledger calculation
-		targets[i].AssignedAmount = targetBalances[targets[i].ID]
-		
-		converted, err := utils.ConvertCurrency(targets[i].AssignedAmount, targets[i].Currency, baseCurrency)
+		assignedMinor := targetBalancesMinor[targets[i].ID]
+		targets[i].AssignedAmount = utils.FromMinorUnits(assignedMinor)
+
+		convertedMinor, err := utils.ConvertToMinorUnits(targets[i].AssignedAmount, targets[i].Currency, baseCurrency)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Currency conversion error: " + err.Error()})
+			jsonError(c, http.StatusServiceUnavailable, "FX_RATES_UNAVAILABLE", "Currency conversion error: "+err.Error())
 			return
 		}
-		totalAssignedTargets += converted
+		totalAssignedMinor += convertedMinor
+	}
+
+	// Informational Receivables Summary (never added to Actual Money or Available Money)
+	var openLoans []models.Loan
+	if err := database.DB.Where("user_id = ? AND status = ?", uid, models.LoanOpen).Find(&openLoans).Error; err != nil {
+		jsonError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to fetch loans")
+		return
+	}
+
+	var totalReceivablesMinor int64
+	openLoansCount := 0
+	overdueLoansCount := 0
+	if len(openLoans) > 0 {
+		loanIDs := make([]uint, len(openLoans))
+		for i, l := range openLoans {
+			loanIDs[i] = l.ID
+		}
+		var loanTxs []models.Transaction
+		if err := database.DB.Select("loan_id", "type", "amount").
+			Where("user_id = ? AND loan_id IN ? AND type IN ?", uid, loanIDs, []models.TransactionType{models.LoanRepayment, models.LoanWriteOff}).
+			Find(&loanTxs).Error; err != nil {
+			jsonError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to compute receivables")
+			return
+		}
+		settledByLoan := make(map[uint]int64, len(openLoans))
+		for _, lt := range loanTxs {
+			if lt.LoanID != nil {
+				settledByLoan[*lt.LoanID] += utils.ToMinorUnits(lt.Amount)
+			}
+		}
+
+		now := time.Now().UTC()
+		for _, l := range openLoans {
+			principalMinor := utils.ToMinorUnits(l.PrincipalAmount)
+			remainingMinor := principalMinor - settledByLoan[l.ID]
+			if remainingMinor <= 0 {
+				continue
+			}
+			openLoansCount++
+			if isLoanOverdue(l.Status, l.DueDate, now) {
+				overdueLoansCount++
+			}
+			convertedMinor, err := utils.ConvertToMinorUnits(utils.FromMinorUnits(remainingMinor), l.Currency, baseCurrency)
+			if err != nil {
+				jsonError(c, http.StatusServiceUnavailable, "FX_RATES_UNAVAILABLE", "Currency conversion error: "+err.Error())
+				return
+			}
+			totalReceivablesMinor += convertedMinor
+		}
 	}
 
 	// The Core Formula!
-	availableMoney := totalActualMoney - totalAssignedTargets
+	availableMinor := totalActualMinor - totalAssignedMinor
 
 	c.JSON(http.StatusOK, gin.H{
 		"baseCurrency":         baseCurrency,
-		"totalActualMoney":     totalActualMoney,
-		"totalAssignedTargets": totalAssignedTargets,
-		"availableMoney":       availableMoney,
+		"totalActualMoney":     utils.FromMinorUnits(totalActualMinor),
+		"totalAssignedTargets": utils.FromMinorUnits(totalAssignedMinor),
+		"availableMoney":       utils.FromMinorUnits(availableMinor),
+		"totalReceivables":     utils.FromMinorUnits(totalReceivablesMinor),
+		"openLoansCount":       openLoansCount,
+		"overdueLoansCount":    overdueLoansCount,
 		"accounts":             accounts,
 		"targets":              targets,
 	})
@@ -424,8 +501,18 @@ func CreateTransaction(c *gin.Context) {
 		return
 	}
 
+	if isLoanTxType(input.Type) {
+		jsonError(c, http.StatusBadRequest, "LOAN_TYPE_DISALLOWED", "Loan transactions must be created via the /loans endpoints")
+		return
+	}
+
 	if input.Amount <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Transaction amount must be greater than zero"})
+		jsonError(c, http.StatusBadRequest, "INVALID_AMOUNT", "Transaction amount must be greater than zero")
+		return
+	}
+
+	if _, err := utils.ValidateMoneyAmount(input.Amount, false, false); err != nil {
+		jsonError(c, http.StatusBadRequest, "INVALID_AMOUNT", err.Error())
 		return
 	}
 
@@ -587,7 +674,8 @@ func GetTransactions(c *gin.Context) {
 	query := database.DB.
 		Where("user_id = ?", uid).
 		Preload("Category", "user_id IS NULL OR user_id = ?", uid).
-		Preload("Category.Parent", "user_id IS NULL OR user_id = ?", uid)
+		Preload("Category.Parent", "user_id IS NULL OR user_id = ?", uid).
+		Preload("Loan", "user_id = ?", uid)
 
 	if categoryParam := strings.TrimSpace(c.Query("categoryId")); categoryParam != "" {
 		if categoryParam == "none" {

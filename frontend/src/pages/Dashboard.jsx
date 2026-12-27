@@ -30,6 +30,8 @@ import {
   Repeat,
   Tags,
   Trash2,
+  HandCoins,
+  RefreshCw,
 } from 'lucide-react';
 import { apiRequest, clearAuthToken, getAuthToken } from '../api/client';
 import {
@@ -54,12 +56,19 @@ import RecurringModal from '../components/RecurringModal';
 import CategoryBadge from '../components/CategoryBadge';
 import CategoryModal from '../components/CategoryModal';
 import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
+import ReconcileAccountModal from '../components/ReconcileAccountModal';
+import MonthlyCashflowCard from '../components/MonthlyCashflowCard';
+import LoansView from '../components/LoansView';
+import LoanModal from '../components/LoanModal';
+import LoanRepaymentModal from '../components/LoanRepaymentModal';
+import LoanWriteOffModal from '../components/LoanWriteOffModal';
 
 const HIDE_BALANCES_KEY = 'financeManager.hideBalances';
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', Icon: LayoutDashboard },
   { id: 'transactions', label: 'Transactions', Icon: ReceiptText },
+  { id: 'loans', label: 'Loans', Icon: HandCoins },
   { id: 'categories', label: 'Categories', Icon: Tags },
   { id: 'recurring', label: 'Monthly', Icon: CalendarClock },
 ];
@@ -72,6 +81,10 @@ const VIEW_META = {
   transactions: {
     title: 'Transactions',
     subtitle: 'Full ledger history across all accounts and targets.',
+  },
+  loans: {
+    title: 'Loans & Receivables',
+    subtitle: 'Track money owed to you, partial repayments, and write-offs.',
   },
   categories: {
     title: 'Categories',
@@ -94,6 +107,7 @@ const TX_FILTER_OPTIONS = [
   { value: 'INCOME', label: 'Income' },
   { value: 'EXPENSE', label: 'Expense' },
   { value: 'TRANSFER', label: 'Transfer' },
+  { value: 'LOANS', label: 'Loans' },
 ];
 
 function readHideBalancesPref() {
@@ -131,6 +145,45 @@ function getTransactionDisplayMeta(tx, accountMap, targetMap) {
       badgeClass: 'badge-rose',
       BadgeIcon: ArrowUpRight,
       routeLabel: sourceName || 'Account expense',
+      amountClass: 'text-rose',
+      showSign: true,
+      signedAmount: -Math.abs(Number(tx.Amount) || 0),
+    };
+  }
+
+  if (tx.Type === 'LOAN_OUT' || tx.Type === 'LOAN_REPAYMENT' || tx.Type === 'LOAN_WRITEOFF') {
+    const debtorName =
+      tx.Loan?.DebtorName || tx.Loan?.debtorName || (tx.LoanID ? `Loan #${tx.LoanID}` : 'Debtor');
+
+    if (tx.Type === 'LOAN_OUT') {
+      return {
+        badgeLabel: 'Loan Out',
+        badgeClass: 'badge-sky',
+        BadgeIcon: HandCoins,
+        routeLabel: sourceName ? `Lent to ${debtorName} · ${sourceName}` : `Lent to ${debtorName}`,
+        amountClass: 'text-sky',
+        showSign: true,
+        signedAmount: -Math.abs(Number(tx.Amount) || 0),
+      };
+    }
+
+    if (tx.Type === 'LOAN_REPAYMENT') {
+      return {
+        badgeLabel: 'Loan Repaid',
+        badgeClass: 'badge-sky',
+        BadgeIcon: ArrowDownLeft,
+        routeLabel: destName ? `Repaid by ${debtorName} → ${destName}` : `Repaid by ${debtorName}`,
+        amountClass: 'text-emerald',
+        showSign: true,
+        signedAmount: Math.abs(Number(tx.Amount) || 0),
+      };
+    }
+
+    return {
+      badgeLabel: 'Write-Off',
+      badgeClass: 'badge-rose',
+      BadgeIcon: AlertTriangle,
+      routeLabel: `Forgiven · ${debtorName}`,
       amountClass: 'text-rose',
       showSign: true,
       signedAmount: -Math.abs(Number(tx.Amount) || 0),
@@ -218,6 +271,10 @@ export default function Dashboard() {
   const [availableIcons, setAvailableIcons] = useState([]);
   const [recurringRules, setRecurringRules] = useState([]);
   const [pendingRecurring, setPendingRecurring] = useState([]);
+  const [loansData, setLoansData] = useState(null);
+  const [loansLoading, setLoansLoading] = useState(false);
+  const [loansError, setLoansError] = useState('');
+  const [cashflowRefreshKey, setCashflowRefreshKey] = useState(0);
 
   const [initialLoading, setInitialLoading] = useState(true);
   const [refreshingCurrency, setRefreshingCurrency] = useState(false);
@@ -256,6 +313,22 @@ export default function Dashboard() {
   const [deleteTargetCategory, setDeleteTargetCategory] = useState(null);
   const [deletingCategory, setDeletingCategory] = useState(false);
   const [deleteCategoryError, setDeleteCategoryError] = useState('');
+
+  const [reconcileModalOpen, setReconcileModalOpen] = useState(false);
+  const [reconcilingAccount, setReconcilingAccount] = useState(null);
+
+  const [loanModalOpen, setLoanModalOpen] = useState(false);
+  const [editingLoan, setEditingLoan] = useState(null);
+
+  const [repayModalOpen, setRepayModalOpen] = useState(false);
+  const [repayingLoan, setRepayingLoan] = useState(null);
+
+  const [writeOffModalOpen, setWriteOffModalOpen] = useState(false);
+  const [writingOffLoan, setWritingOffLoan] = useState(null);
+
+  const [deleteTargetLoan, setDeleteTargetLoan] = useState(null);
+  const [deletingLoan, setDeletingLoan] = useState(false);
+  const [deleteLoanError, setDeleteLoanError] = useState('');
 
   const handleUnauthorized = useCallback(() => {
     clearAuthToken();
@@ -304,6 +377,22 @@ export default function Dashboard() {
     setPendingRecurring(Array.isArray(pending) ? pending : []);
   }, []);
 
+  const loadLoans = useCallback(async (currency) => {
+    setLoansLoading(true);
+    setLoansError('');
+    try {
+      const data = await apiRequest(
+        `/api/v1/finance/loans?status=ALL&baseCurrency=${encodeURIComponent(currency)}`
+      );
+      setLoansData(data || null);
+    } catch (err) {
+      if (err.unauthorized) throw err;
+      setLoansError(err.message || 'Unable to load loans.');
+    } finally {
+      setLoansLoading(false);
+    }
+  }, []);
+
   const loadAll = useCallback(
     async (currency) => {
       if (!getAuthToken()) {
@@ -319,6 +408,7 @@ export default function Dashboard() {
           loadCategories(),
           loadCategoryIcons(),
           loadRecurring(),
+          loadLoans(currency),
         ]);
       } catch (err) {
         if (err.unauthorized) {
@@ -338,6 +428,7 @@ export default function Dashboard() {
       loadCategories,
       loadCategoryIcons,
       loadRecurring,
+      loadLoans,
       handleUnauthorized,
     ]
   );
@@ -354,7 +445,7 @@ export default function Dashboard() {
       setBaseCurrency(nextCurrency);
       setLoadError('');
       try {
-        await loadDashboard(nextCurrency);
+        await Promise.all([loadDashboard(nextCurrency), loadLoans(nextCurrency)]);
       } catch (err) {
         setRefreshingCurrency(false);
         if (err.unauthorized) {
@@ -364,7 +455,7 @@ export default function Dashboard() {
         toastError(err.message || 'Failed to switch currency.');
       }
     },
-    [baseCurrency, loadDashboard, handleUnauthorized, toastError]
+    [baseCurrency, loadDashboard, loadLoans, handleUnauthorized, toastError]
   );
 
   const toggleHideBalances = () => {
@@ -401,6 +492,7 @@ export default function Dashboard() {
         loadTransactions(),
         loadRecurring(),
       ]);
+      setCashflowRefreshKey((prev) => prev + 1);
     } catch (err) {
       if (err.unauthorized) {
         handleUnauthorized();
@@ -417,7 +509,10 @@ export default function Dashboard() {
   };
 
   const refreshAfterMutation = useCallback(
-    async (message, { refreshRecurring = false, refreshCategories = false } = {}) => {
+    async (
+      message,
+      { refreshRecurring = false, refreshCategories = false, refreshLoans = false } = {}
+    ) => {
       if (message) toastSuccess(message);
       try {
         const tasks = [
@@ -430,7 +525,11 @@ export default function Dashboard() {
         if (refreshCategories) {
           tasks.push(loadCategories());
         }
+        if (refreshLoans) {
+          tasks.push(loadLoans(baseCurrency));
+        }
         await Promise.all(tasks);
+        setCashflowRefreshKey((prev) => prev + 1);
       } catch (err) {
         if (err.unauthorized) {
           handleUnauthorized();
@@ -445,6 +544,7 @@ export default function Dashboard() {
       loadTransactions,
       loadRecurring,
       loadCategories,
+      loadLoans,
       handleUnauthorized,
       toastSuccess,
       toastError,
@@ -622,6 +722,19 @@ export default function Dashboard() {
   const availableMoney = Number(dashboardData?.availableMoney) || 0;
   const isOverAllocated = availableMoney < 0;
 
+  const totalReceivables =
+    dashboardData?.totalReceivables != null
+      ? Number(dashboardData.totalReceivables) || 0
+      : Number(loansData?.summary?.totalOwed) || 0;
+  const openLoansCount =
+    dashboardData?.openLoansCount != null
+      ? Number(dashboardData.openLoansCount) || 0
+      : Number(loansData?.summary?.openCount) || 0;
+  const overdueLoansCount =
+    dashboardData?.overdueLoansCount != null
+      ? Number(dashboardData.overdueLoansCount) || 0
+      : Number(loansData?.summary?.overdueCount) || 0;
+
   const allocationPercent = useMemo(() => {
     if (totalActual <= 0) {
       return totalAssigned > 0 ? 100 : 0;
@@ -646,7 +759,17 @@ export default function Dashboard() {
   const filteredTransactions = useMemo(() => {
     const query = txSearch.trim().toLowerCase();
     return enrichedTransactions.filter(({ tx, meta }) => {
-      if (txTypeFilter !== 'ALL' && tx.Type !== txTypeFilter) return false;
+      if (txTypeFilter === 'LOANS') {
+        if (
+          tx.Type !== 'LOAN_OUT' &&
+          tx.Type !== 'LOAN_REPAYMENT' &&
+          tx.Type !== 'LOAN_WRITEOFF'
+        ) {
+          return false;
+        }
+      } else if (txTypeFilter !== 'ALL' && tx.Type !== txTypeFilter) {
+        return false;
+      }
 
       const txCatId = tx.CategoryID ?? tx.Category?.ID ?? null;
       if (txCategoryFilter === 'NONE' && txCatId != null) return false;
@@ -684,6 +807,62 @@ export default function Dashboard() {
   const openEditAccount = (account) => {
     setEditingAccount(account);
     setAccountModalOpen(true);
+  };
+
+  const openReconcileAccount = (account) => {
+    setReconcilingAccount(account);
+    setReconcileModalOpen(true);
+  };
+
+  const openCreateLoan = () => {
+    setEditingLoan(null);
+    setLoanModalOpen(true);
+  };
+
+  const openEditLoan = (loan) => {
+    setEditingLoan(loan);
+    setLoanModalOpen(true);
+  };
+
+  const openRepayLoan = (loan) => {
+    setRepayingLoan(loan);
+    setRepayModalOpen(true);
+  };
+
+  const openWriteOffLoan = (loan) => {
+    setWritingOffLoan(loan);
+    setWriteOffModalOpen(true);
+  };
+
+  const openDeleteLoan = (loan) => {
+    setDeleteLoanError('');
+    setDeleteTargetLoan(loan);
+  };
+
+  const handleConfirmDeleteLoan = async () => {
+    if (!deleteTargetLoan) return;
+    setDeletingLoan(true);
+    setDeleteLoanError('');
+    const deletedDebtor = deleteTargetLoan.debtorName || 'loan';
+
+    try {
+      await apiRequest(`/api/v1/finance/loans/${deleteTargetLoan.id}`, {
+        method: 'DELETE',
+      });
+      setDeleteTargetLoan(null);
+      await refreshAfterMutation(`Deleted loan for ${deletedDebtor}.`, {
+        refreshLoans: true,
+      });
+    } catch (err) {
+      if (err.unauthorized) {
+        setDeleteTargetLoan(null);
+        handleUnauthorized();
+        return;
+      }
+      setDeleteLoanError(err.message || 'Unable to delete loan.');
+    } finally {
+      setDeletingLoan(false);
+    }
   };
 
   const openCreateTarget = () => {
@@ -942,6 +1121,16 @@ export default function Dashboard() {
               {id === 'recurring' && pendingRecurring.length > 0 && (
                 <span className="nav-badge" aria-label={`${pendingRecurring.length} pending`}>
                   {pendingRecurring.length}
+                </span>
+              )}
+              {id === 'loans' && openLoansCount > 0 && (
+                <span
+                  className={`nav-badge ${overdueLoansCount > 0 ? 'nav-badge-rose' : 'nav-badge-sky'}`}
+                  aria-label={`${openLoansCount} open ${openLoansCount === 1 ? 'loan' : 'loans'}${
+                    overdueLoansCount > 0 ? `, ${overdueLoansCount} overdue` : ''
+                  }`}
+                >
+                  {openLoansCount}
                 </span>
               )}
             </button>
@@ -1261,6 +1450,56 @@ export default function Dashboard() {
                   </div>
                 </section>
 
+                {/* Monthly Cashflow Card */}
+                <MonthlyCashflowCard
+                  baseCurrency={baseCurrency}
+                  hideBalances={hideBalances}
+                  refreshKey={cashflowRefreshKey}
+                  onNewTransaction={openNewTransaction}
+                  onUnauthorized={handleUnauthorized}
+                />
+
+                {/* Compact Receivables Strip (only when open loans exist) */}
+                {openLoansCount > 0 && (
+                  <section className="receivables-strip" aria-label="Open receivables summary">
+                    <div className="receivables-strip-main">
+                      <span
+                        className={`entity-icon ${
+                          overdueLoansCount > 0 ? 'entity-icon-rose' : 'entity-icon-sky'
+                        }`}
+                      >
+                        <HandCoins size={18} />
+                      </span>
+                      <div className="entity-info">
+                        <div className="entity-name-row">
+                          <span className="receivables-strip-label">Owed to You</span>
+                          <strong className="receivables-strip-value tabular-nums text-sky">
+                            {formatMoney(totalReceivables, baseCurrency, { hidden: hideBalances })}
+                          </strong>
+                          {overdueLoansCount > 0 && (
+                            <span className="badge badge-rose">
+                              <AlertTriangle size={11} />
+                              {overdueLoansCount} overdue
+                            </span>
+                          )}
+                        </div>
+                        <span className="entity-sub">
+                          Across {openLoansCount} open {openLoansCount === 1 ? 'loan' : 'loans'} (separate from available cash)
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setActiveView('loans')}
+                    >
+                      View Loans
+                      <ChevronRight size={14} />
+                    </button>
+                  </section>
+                )}
+
                 {/* Two-Column Accounts & Targets Grid */}
                 <section className="two-col-grid">
                   {/* Accounts Card */}
@@ -1329,6 +1568,15 @@ export default function Dashboard() {
                                   {formatMoney(acc.Balance, acc.Currency, { hidden: hideBalances })}
                                 </span>
                                 <div className="entity-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openReconcileAccount(acc)}
+                                    title={`Sync ${acc.Name} balance`}
+                                  >
+                                    <RefreshCw size={13} />
+                                    Sync
+                                  </button>
                                   <button
                                     type="button"
                                     className="btn btn-ghost btn-icon btn-sm"
@@ -1495,7 +1743,12 @@ export default function Dashboard() {
                                   </span>
                                 </td>
                                 <td style={{ color: 'var(--text-main)', fontWeight: 500 }}>
-                                  {tx.Description || '—'}
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                    <span>{tx.Description || '—'}</span>
+                                    {tx.IsAdjustment && (tx.Type === 'INCOME' || tx.Type === 'EXPENSE') && (
+                                      <span className="badge-adj">Sync Adj.</span>
+                                    )}
+                                  </div>
                                 </td>
                                 <td>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
@@ -1670,7 +1923,10 @@ export default function Dashboard() {
                       <tbody>
                         {filteredTransactions.map(({ tx, meta }) => {
                           const BadgeIcon = meta.BadgeIcon;
-                          const supportsCategory = tx.Type === 'INCOME' || tx.Type === 'EXPENSE';
+                          const supportsCategory =
+                            tx.Type === 'INCOME' ||
+                            tx.Type === 'EXPENSE' ||
+                            tx.Type === 'LOAN_WRITEOFF';
                           const hasCategory = Boolean(tx.CategoryID || tx.Category?.ID);
                           return (
                             <tr key={tx.ID}>
@@ -1689,14 +1945,19 @@ export default function Dashboard() {
                                     categoryId={tx.CategoryID}
                                     categoryObject={tx.Category}
                                     lookup={categoryLookup}
-                                    showEmpty={supportsCategory}
+                                    showEmpty={tx.Type === 'INCOME' || tx.Type === 'EXPENSE'}
                                   />
                                 ) : (
                                   <span className="text-muted">—</span>
                                 )}
                               </td>
                               <td style={{ color: 'var(--text-main)', fontWeight: 500 }}>
-                                {tx.Description || '—'}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                  <span>{tx.Description || '—'}</span>
+                                  {tx.IsAdjustment && (tx.Type === 'INCOME' || tx.Type === 'EXPENSE') && (
+                                    <span className="badge-adj">Sync Adj.</span>
+                                  )}
+                                </div>
                               </td>
                               <td>{meta.routeLabel}</td>
                               <td className={`amount-cell ${meta.amountClass}`}>
@@ -1713,6 +1974,24 @@ export default function Dashboard() {
                   </div>
                 )}
               </section>
+            )}
+
+            {/* ====================== LOANS VIEW ====================== */}
+            {activeView === 'loans' && (
+              <LoansView
+                baseCurrency={baseCurrency}
+                loansData={loansData}
+                loading={loansLoading}
+                error={loansError}
+                onRetry={() => loadLoans(baseCurrency)}
+                hideBalances={hideBalances}
+                onLendMoney={openCreateLoan}
+                onRepayLoan={openRepayLoan}
+                onEditLoan={openEditLoan}
+                onWriteOffLoan={openWriteOffLoan}
+                onDeleteLoan={openDeleteLoan}
+                deletingLoanId={deletingLoan ? deleteTargetLoan?.id : null}
+              />
             )}
 
             {/* ====================== CATEGORIES VIEW ====================== */}
@@ -2308,6 +2587,13 @@ export default function Dashboard() {
             {id === 'recurring' && pendingRecurring.length > 0 && (
               <span className="nav-badge">{pendingRecurring.length}</span>
             )}
+            {id === 'loans' && openLoansCount > 0 && (
+              <span
+                className={`nav-badge ${overdueLoansCount > 0 ? 'nav-badge-rose' : 'nav-badge-sky'}`}
+              >
+                {openLoansCount}
+              </span>
+            )}
           </button>
         ))}
       </nav>
@@ -2399,6 +2685,60 @@ export default function Dashboard() {
         loading={deletingCategory}
         error={deleteCategoryError}
         onConfirm={handleConfirmDeleteCategory}
+      />
+
+      <ReconcileAccountModal
+        isOpen={reconcileModalOpen}
+        onClose={() => setReconcileModalOpen(false)}
+        account={reconcilingAccount}
+        categories={visibleCategories}
+        onReconciled={(msg) => refreshAfterMutation(msg)}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <LoanModal
+        isOpen={loanModalOpen}
+        onClose={() => setLoanModalOpen(false)}
+        accounts={accounts}
+        editingLoan={editingLoan}
+        onSaved={(msg) => refreshAfterMutation(msg, { refreshLoans: true })}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <LoanRepaymentModal
+        isOpen={repayModalOpen}
+        onClose={() => setRepayModalOpen(false)}
+        loan={repayingLoan}
+        accounts={accounts}
+        onSaved={(msg) => refreshAfterMutation(msg, { refreshLoans: true })}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <LoanWriteOffModal
+        isOpen={writeOffModalOpen}
+        onClose={() => setWriteOffModalOpen(false)}
+        loan={writingOffLoan}
+        categories={visibleCategories}
+        onSaved={(msg) => refreshAfterMutation(msg, { refreshLoans: true })}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(deleteTargetLoan)}
+        onClose={() => {
+          if (!deletingLoan) {
+            setDeleteTargetLoan(null);
+            setDeleteLoanError('');
+          }
+        }}
+        title={`Delete loan for "${deleteTargetLoan?.debtorName || 'debtor'}"?`}
+        message="This permanently removes this loan and reverses its initial outflow so your source account balance is restored."
+        confirmLabel="Delete Loan"
+        loadingLabel="Deleting…"
+        variant="danger"
+        loading={deletingLoan}
+        error={deleteLoanError}
+        onConfirm={handleConfirmDeleteLoan}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

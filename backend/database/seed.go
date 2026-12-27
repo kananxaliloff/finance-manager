@@ -10,6 +10,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const (
+	SlugExpenseBalanceAdjustment = "common-exp-balance-adjustment"
+	SlugIncomeBalanceAdjustment  = "common-inc-balance-adjustment"
+	SlugLoanWriteOff             = "common-exp-bills-fees-write-offs-loan-write-off"
+)
+
 type CommonSubcategorySeed struct {
 	Slug  string
 	Name  string
@@ -26,7 +32,7 @@ type CommonCategorySeed struct {
 	Subcategories []CommonSubcategorySeed
 }
 
-// DefaultCategoryIcons defines the 75 global curated vector icons seeded into PostgreSQL.
+// DefaultCategoryIcons defines the 76 global curated vector icons seeded into PostgreSQL.
 var DefaultCategoryIcons = []models.CategoryIcon{
 	// Food & Drink (1..9)
 	{Slug: "shopping-cart", Label: "Shopping Cart", GroupName: "Food & Drink", SortOrder: 1},
@@ -118,10 +124,13 @@ var DefaultCategoryIcons = []models.CategoryIcon{
 	{Slug: "heart-handshake", Label: "Charity & Donations", GroupName: "Family & Pets", SortOrder: 73},
 	{Slug: "users", Label: "Family & Community", GroupName: "Family & Pets", SortOrder: 74},
 	{Slug: "baby", Label: "Kids & Baby", GroupName: "Family & Pets", SortOrder: 75},
+
+	// Work & Finance (76)
+	{Slug: "scale", Label: "Balance & Adjustment", GroupName: "Work & Finance", SortOrder: 76},
 }
 
-// CommonCategoriesCatalog defines the 22 Common Top-Level Categories (16 EXPENSE + 6 INCOME)
-// and 76 Common Subcategories (59 EXPENSE + 17 INCOME) seeded globally with user_id IS NULL.
+// CommonCategoriesCatalog defines the 24 Common Top-Level Categories (17 EXPENSE + 7 INCOME)
+// and 77 Common Subcategories (60 EXPENSE + 17 INCOME) seeded globally with user_id IS NULL.
 var CommonCategoriesCatalog = []CommonCategorySeed{
 	// EXPENSE (16)
 	{
@@ -187,6 +196,7 @@ var CommonCategoriesCatalog = []CommonCategorySeed{
 			{Slug: "common-exp-bills-fees-write-offs-commissions", Name: "Commissions & Write-Offs", Icon: "percent", Color: "slate"},
 			{Slug: "common-exp-bills-fees-write-offs-taxes-gov", Name: "Taxes & Government Fees", Icon: "landmark", Color: "slate"},
 			{Slug: "common-exp-bills-fees-write-offs-insurance", Name: "Insurance", Icon: "shield", Color: "slate"},
+			{Slug: SlugLoanWriteOff, Name: "Loan Write-Off", Icon: "percent", Color: "slate"},
 		},
 	},
 	{
@@ -328,7 +338,15 @@ var CommonCategoriesCatalog = []CommonCategorySeed{
 		},
 	},
 
-	// INCOME (6)
+	{
+		Slug:  SlugExpenseBalanceAdjustment,
+		Name:  "Balance Adjustment",
+		Type:  models.CategoryExpense,
+		Icon:  "scale",
+		Color: "slate",
+	},
+
+	// INCOME (7)
 	{
 		Slug:  "common-inc-salary-payroll",
 		Name:  "Salary & Payroll",
@@ -399,6 +417,13 @@ var CommonCategoriesCatalog = []CommonCategorySeed{
 			{Slug: "common-inc-gifts-other-income-selling-items", Name: "Selling Personal Items", Icon: "tag", Color: "amber"},
 			{Slug: "common-inc-gifts-other-income-grants-stipends", Name: "Grants, Scholarships & Stipends", Icon: "graduation-cap", Color: "amber"},
 		},
+	},
+	{
+		Slug:  SlugIncomeBalanceAdjustment,
+		Name:  "Balance Adjustment",
+		Type:  models.CategoryIncome,
+		Icon:  "scale",
+		Color: "slate",
 	},
 }
 
@@ -518,7 +543,7 @@ type userCommonKey struct {
 // and deduplicates any legacy per-user system categories into Common categories + overrides.
 func SeedReferenceData(db *gorm.DB) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		// 1. Upsert all 75 DefaultCategoryIcons
+		// 1. Upsert all 76 DefaultCategoryIcons
 		if err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "slug"}},
 			DoUpdates: clause.AssignmentColumns([]string{"label", "group_name", "sort_order"}),
@@ -526,7 +551,7 @@ func SeedReferenceData(db *gorm.DB) error {
 			return err
 		}
 
-		// 2. Upsert all 22 Common Parents and 76 Common Subcategories
+		// 2. Upsert all 24 Common Parents and 77 Common Subcategories
 		commonParents := make(map[string]models.Category, len(CommonCategoriesCatalog))
 		commonChildren := make(map[string]models.Category, 80)
 
@@ -552,6 +577,14 @@ func SeedReferenceData(db *gorm.DB) error {
 				}
 				commonChildren[childLookupKey(parent.ID, child.Type, child.Name)] = child
 			}
+		}
+
+		// 2b. Idempotently backfill is_initial_balance on legacy Initial Balance transactions.
+		if err := tx.Model(&models.Transaction{}).
+			Where("type = ? AND description = ? AND category_id IS NULL AND is_adjustment = ? AND is_initial_balance = ?",
+				models.Income, "Initial Balance", false, false).
+			Update("is_initial_balance", true).Error; err != nil {
+			return err
 		}
 
 		// 3. Deduplicate any legacy per-user system categories (user_id IS NOT NULL AND is_system = true)

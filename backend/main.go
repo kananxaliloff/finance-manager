@@ -30,8 +30,8 @@ func main() {
 	r.Use(cors.New(cors.Config{
 		AllowOrigins:     []string{"http://localhost:5173", "http://localhost"},
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
-		ExposeHeaders:    []string{"Content-Length"},
+		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization", "Idempotency-Key"},
+		ExposeHeaders:    []string{"Content-Length", "Idempotency-Replayed"},
 		AllowCredentials: true,
 	}))
 
@@ -53,6 +53,15 @@ func main() {
 	finance.GET("/dashboard", controllers.GetDashboard)
 	finance.POST("/accounts", controllers.CreateAccount)
 	finance.PATCH("/accounts/:id", controllers.UpdateAccount)
+	finance.POST("/accounts/:id/reconcile", controllers.ReconcileAccount)
+	finance.GET("/cashflow", controllers.GetCashflow)
+	finance.POST("/loans", controllers.CreateLoan)
+	finance.GET("/loans", controllers.GetLoans)
+	finance.GET("/loans/:id", controllers.GetLoan)
+	finance.PATCH("/loans/:id", controllers.UpdateLoan)
+	finance.DELETE("/loans/:id", controllers.DeleteLoan)
+	finance.POST("/loans/:id/repayments", controllers.RecordLoanRepayment)
+	finance.POST("/loans/:id/write-off", controllers.WriteOffLoan)
 	finance.POST("/targets", controllers.CreateTarget)
 	finance.PATCH("/targets/:id", controllers.UpdateTarget)
 	finance.GET("/categories", controllers.GetCategories)
