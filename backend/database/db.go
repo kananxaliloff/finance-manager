@@ -30,6 +30,38 @@ func ConnectDB() {
 
 	fmt.Println("Connected to Database")
 
-	DB.AutoMigrate(&models.User{}, &models.Account{}, &models.Target{}, &models.Transaction{}, &models.RecurringTransaction{})
+	if err := DB.AutoMigrate(
+		&models.User{},
+		&models.Account{},
+		&models.Target{},
+		&models.CategoryIcon{},
+		&models.Category{},
+		&models.UserCategoryOverride{},
+		&models.Transaction{},
+		&models.RecurringTransaction{},
+	); err != nil {
+		log.Printf("Warning: AutoMigrate error: %v", err)
+	}
+
+	if err := DB.Exec(`ALTER TABLE categories ALTER COLUMN user_id DROP NOT NULL`).Error; err != nil {
+		log.Printf("Warning: failed to drop NOT NULL on categories.user_id: %v", err)
+	}
+
+	if err := DB.Exec(`DROP INDEX IF EXISTS idx_categories_sibling_unique`).Error; err != nil {
+		log.Printf("Warning: failed to drop old idx_categories_sibling_unique index: %v", err)
+	}
+
+	if err := DB.Exec(`
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_sibling_unique
+		ON categories (COALESCE(user_id, 0), type, COALESCE(parent_id, 0), LOWER(name))
+		WHERE deleted_at IS NULL
+	`).Error; err != nil {
+		log.Printf("Warning: failed to create idx_categories_sibling_unique index: %v", err)
+	}
+
+	if err := SeedReferenceData(DB); err != nil {
+		log.Printf("Warning: reference seed error: %v", err)
+	}
+
 	fmt.Println("Database migrated")
 }

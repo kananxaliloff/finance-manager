@@ -6,6 +6,8 @@ import (
 	"finance-manager-backend/models"
 	"finance-manager-backend/utils"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -49,6 +51,7 @@ type CreateTransactionInput struct {
 	SourceAccountID      *uint                  `json:"sourceAccountId"`
 	DestinationAccountID *uint                  `json:"destinationAccountId"`
 	TargetID             *uint                  `json:"targetId"`
+	CategoryID           *uint                  `json:"categoryId"`
 }
 
 // CreateAccount adds a new bank or cash account
@@ -437,6 +440,10 @@ func CreateTransaction(c *gin.Context) {
 			return
 		}
 	case models.Transfer:
+		if input.CategoryID != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Transfers cannot have a category"})
+			return
+		}
 		isAccountTransfer := input.SourceAccountID != nil && input.DestinationAccountID != nil && input.TargetID == nil
 		isTargetAllocation := input.SourceAccountID == nil && input.DestinationAccountID == nil && input.TargetID != nil
 		if !isAccountTransfer && !isTargetAllocation {
@@ -472,6 +479,7 @@ func CreateTransaction(c *gin.Context) {
 		SourceAccountID:      input.SourceAccountID,
 		DestinationAccountID: input.DestinationAccountID,
 		TargetID:             input.TargetID,
+		CategoryID:           input.CategoryID,
 	}
 
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -486,6 +494,11 @@ func CreateTransaction(c *gin.Context) {
 			}
 			if input.Currency != sourceAcc.Currency {
 				return errAccountCurrencyMismatch
+			}
+			if input.CategoryID != nil {
+				if err := validateUsableCategoryForUser(tx, uid, *input.CategoryID, input.Type); err != nil {
+					return err
+				}
 			}
 		case models.Transfer:
 			if input.TargetID != nil {
@@ -533,6 +546,12 @@ func CreateTransaction(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Destination account not found"})
 		case errors.Is(err, errTargetNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": "Target not found"})
+		case errors.Is(err, errCategoryNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "Category not found"})
+		case errors.Is(err, errCategoryTypeMismatch):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Category type must match transaction type"})
+		case errors.Is(err, errCategoryHidden):
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot assign a hidden category"})
 		case errors.Is(err, errCrossCurrencyTransfer):
 			c.JSON(http.StatusBadRequest, gin.H{"error": errCrossCurrencyTransfer.Error()})
 		case errors.Is(err, errAccountCurrencyMismatch):
@@ -565,8 +584,53 @@ func GetTransactions(c *gin.Context) {
 	}
 
 	transactions := []models.Transaction{}
-	if err := database.DB.Where("user_id = ?", uid).Order("created_at desc").Find(&transactions).Error; err != nil {
+	query := database.DB.
+		Where("user_id = ?", uid).
+		Preload("Category", "user_id IS NULL OR user_id = ?", uid).
+		Preload("Category.Parent", "user_id IS NULL OR user_id = ?", uid)
+
+	if categoryParam := strings.TrimSpace(c.Query("categoryId")); categoryParam != "" {
+		if categoryParam == "none" {
+			query = query.Where("category_id IS NULL")
+		} else {
+			parsedID64, err := strconv.ParseUint(categoryParam, 10, 64)
+			if err != nil || parsedID64 == 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid categoryId parameter"})
+				return
+			}
+			parsedID := uint(parsedID64)
+
+			var filterCat models.Category
+			if err := database.DB.Select("id").
+				Where("id = ? AND (user_id IS NULL OR user_id = ?)", parsedID, uid).
+				First(&filterCat).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					c.JSON(http.StatusOK, []models.Transaction{})
+					return
+				}
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resolve category filter"})
+				return
+			}
+
+			var childIDs []uint
+			if err := database.DB.Model(&models.Category{}).
+				Where("parent_id = ? AND (user_id IS NULL OR user_id = ?)", parsedID, uid).
+				Pluck("id", &childIDs).Error; err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resolve category filter"})
+				return
+			}
+			ids := append([]uint{parsedID}, childIDs...)
+			query = query.Where("category_id IN ?", ids)
+		}
+	}
+
+	if err := query.Order("created_at desc").Find(&transactions).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch transactions"})
+		return
+	}
+
+	if err := hydrateTransactionCategories(database.DB, uid, transactions); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch category customizations"})
 		return
 	}
 

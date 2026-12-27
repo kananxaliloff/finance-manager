@@ -19,8 +19,9 @@ type Transaction struct {
 	Description          string          `gorm:"type:text;null"`
 	SourceAccountID      *uint           `gorm:"null;index"`
 	DestinationAccountID *uint           `gorm:"null;index"`
-	TargetID             *uint           `gorm:"null;index"`
-	RecurringTransactionID *uint         `gorm:"null;index"`
+	TargetID               *uint           `gorm:"null;index"`
+	CategoryID             *uint           `gorm:"null;index"`
+	RecurringTransactionID *uint           `gorm:"null;index"`
 
 	// Foreign key relation to User
 	User User `gorm:"foreignKey:UserID"`
@@ -33,4 +34,7 @@ type Transaction struct {
 
 	// Foreign key relation to Target
 	Target Target `gorm:"foreignKey:TargetID"`
+
+	// Foreign key relation to Category
+	Category *Category `gorm:"foreignKey:CategoryID" json:"Category,omitempty"`
 }

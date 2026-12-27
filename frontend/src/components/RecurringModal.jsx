@@ -8,6 +8,7 @@ import {
   Info,
 } from 'lucide-react';
 import Modal from './Modal';
+import CategoryPicker from './CategoryPicker';
 import { apiRequest } from '../api/client';
 import { SUPPORTED_CURRENCIES, formatMoney } from '../utils/format';
 
@@ -15,7 +16,9 @@ export default function RecurringModal({
   isOpen,
   onClose,
   accounts = [],
+  categories = [],
   defaultCurrency = 'AZN',
+  onRequestCreateCategory,
   onSaved,
   onUnauthorized,
 }) {
@@ -27,6 +30,7 @@ export default function RecurringModal({
   const [dayOfMonth, setDayOfMonth] = useState('1');
   const [amount, setAmount] = useState('');
   const [accountId, setAccountId] = useState('');
+  const [categoryId, setCategoryId] = useState(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -43,6 +47,7 @@ export default function RecurringModal({
     setDescription('');
     setDayOfMonth('1');
     setAmount('');
+    setCategoryId(null);
     setError('');
     setSubmitting(false);
 
@@ -52,6 +57,13 @@ export default function RecurringModal({
       setAccountId('');
     }
   }, [isOpen, safeAccounts, defaultCurrency]);
+
+  const handleTypeChange = (nextType) => {
+    if (nextType !== type) {
+      setCategoryId(null);
+    }
+    setType(nextType);
+  };
 
   const handleAccountChange = (nextAccountId) => {
     setAccountId(nextAccountId);
@@ -100,6 +112,7 @@ export default function RecurringModal({
           currency,
           type,
           sourceAccountId: selectedAccount.ID,
+          categoryId: categoryId != null ? Number(categoryId) : null,
         },
       });
       onSaved?.('Monthly rule saved.');
@@ -173,7 +186,7 @@ export default function RecurringModal({
               role="tab"
               aria-selected={type === 'EXPENSE'}
               className={`segmented-btn ${type === 'EXPENSE' ? 'active' : ''}`}
-              onClick={() => setType('EXPENSE')}
+              onClick={() => handleTypeChange('EXPENSE')}
             >
               <ArrowUpRight size={14} />
               Expense
@@ -183,7 +196,7 @@ export default function RecurringModal({
               role="tab"
               aria-selected={type === 'INCOME'}
               className={`segmented-btn ${type === 'INCOME' ? 'active' : ''}`}
-              onClick={() => setType('INCOME')}
+              onClick={() => handleTypeChange('INCOME')}
             >
               <ArrowDownLeft size={14} />
               Income
@@ -287,6 +300,44 @@ export default function RecurringModal({
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="form-field">
+          <span className="field-label">Category (optional)</span>
+          <CategoryPicker
+            categories={categories}
+            type={type}
+            value={categoryId}
+            onChange={setCategoryId}
+            disabled={submitting}
+            isOpen={isOpen}
+            onAddCategory={
+              onRequestCreateCategory
+                ? (prefill) =>
+                    onRequestCreateCategory({
+                      type,
+                      parent: null,
+                      initialName: prefill || '',
+                      onCreated: (cat) => {
+                        if (cat?.ID != null) setCategoryId(cat.ID);
+                      },
+                    })
+                : undefined
+            }
+            onAddSubcategory={
+              onRequestCreateCategory
+                ? (parentCat) =>
+                    onRequestCreateCategory({
+                      type,
+                      parent: parentCat,
+                      initialName: '',
+                      onCreated: (cat) => {
+                        if (cat?.ID != null) setCategoryId(cat.ID);
+                      },
+                    })
+                : undefined
+            }
+          />
         </div>
 
         <div className="modal-callout modal-callout-info">

@@ -10,6 +10,7 @@ import {
   Info,
 } from 'lucide-react';
 import Modal from './Modal';
+import CategoryPicker from './CategoryPicker';
 import { apiRequest } from '../api/client';
 import { formatMoney, getCurrencySymbol } from '../utils/format';
 
@@ -25,8 +26,10 @@ export default function TransactionModal({
   onClose,
   accounts = [],
   targets = [],
+  categories = [],
   defaultCurrency = 'AZN',
   initialPreset = null,
+  onRequestCreateCategory,
   onSaved,
   onUnauthorized,
 }) {
@@ -36,6 +39,7 @@ export default function TransactionModal({
   const [sourceAccountId, setSourceAccountId] = useState('');
   const [destinationAccountId, setDestinationAccountId] = useState('');
   const [targetId, setTargetId] = useState('');
+  const [categoryId, setCategoryId] = useState(null);
   const [description, setDescription] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -51,6 +55,7 @@ export default function TransactionModal({
     setMode(validMode);
     setAmount('');
     setDescription('');
+    setCategoryId(initialPreset?.categoryId ?? null);
     setError('');
     setSubmitting(false);
 
@@ -114,6 +119,9 @@ export default function TransactionModal({
   }, [mode, safeAccounts.length, safeTargets.length]);
 
   const handleModeChange = (nextMode) => {
+    if (nextMode !== mode) {
+      setCategoryId(null);
+    }
     setMode(nextMode);
     setError('');
     if (nextMode === 'TRANSFER' && sourceAccountId && destinationAccountId === sourceAccountId) {
@@ -160,6 +168,7 @@ export default function TransactionModal({
         sourceAccountId: selectedSourceAccount.ID,
         destinationAccountId: null,
         targetId: null,
+        categoryId: categoryId != null ? Number(categoryId) : null,
       };
     } else if (mode === 'TRANSFER') {
       if (!selectedSourceAccount) {
@@ -191,6 +200,7 @@ export default function TransactionModal({
         sourceAccountId: selectedSourceAccount.ID,
         destinationAccountId: destAccount.ID,
         targetId: null,
+        categoryId: null,
       };
     } else if (mode === 'ASSIGN') {
       if (!selectedTarget) {
@@ -207,6 +217,7 @@ export default function TransactionModal({
         sourceAccountId: null,
         destinationAccountId: null,
         targetId: selectedTarget.ID,
+        categoryId: null,
       };
     }
 
@@ -422,6 +433,46 @@ export default function TransactionModal({
               </span>
             </div>
           </>
+        )}
+
+        {(mode === 'EXPENSE' || mode === 'INCOME') && (
+          <div className="form-field">
+            <span className="field-label">Category (optional)</span>
+            <CategoryPicker
+              categories={categories}
+              type={mode}
+              value={categoryId}
+              onChange={setCategoryId}
+              disabled={submitting}
+              isOpen={isOpen}
+              onAddCategory={
+                onRequestCreateCategory
+                  ? (prefill) =>
+                      onRequestCreateCategory({
+                        type: mode,
+                        parent: null,
+                        initialName: prefill || '',
+                        onCreated: (cat) => {
+                          if (cat?.ID != null) setCategoryId(cat.ID);
+                        },
+                      })
+                  : undefined
+              }
+              onAddSubcategory={
+                onRequestCreateCategory
+                  ? (parentCat) =>
+                      onRequestCreateCategory({
+                        type: mode,
+                        parent: parentCat,
+                        initialName: '',
+                        onCreated: (cat) => {
+                          if (cat?.ID != null) setCategoryId(cat.ID);
+                        },
+                      })
+                  : undefined
+              }
+            />
+          </div>
         )}
 
         <div className="form-field">

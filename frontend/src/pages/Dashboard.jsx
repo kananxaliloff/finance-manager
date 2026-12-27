@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -16,6 +16,7 @@ import {
   Eye,
   EyeOff,
   Pencil,
+  RotateCcw,
   Search,
   Check,
   Clock,
@@ -27,6 +28,8 @@ import {
   ChevronRight,
   Loader2,
   Repeat,
+  Tags,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest, clearAuthToken, getAuthToken } from '../api/client';
 import {
@@ -36,17 +39,28 @@ import {
   getOrdinalDay,
   maskCardNumber,
 } from '../utils/format';
+import {
+  buildCategoryLookup,
+  filterVisibleCategories,
+  getCategoryIcon,
+  getCategoryScope,
+  getCategoryToneClass,
+} from '../utils/categories';
 import { ToastContainer, useToast } from '../components/Toast';
 import AccountModal from '../components/AccountModal';
 import TargetModal from '../components/TargetModal';
 import TransactionModal from '../components/TransactionModal';
 import RecurringModal from '../components/RecurringModal';
+import CategoryBadge from '../components/CategoryBadge';
+import CategoryModal from '../components/CategoryModal';
+import ConfirmDeleteModal from '../components/ConfirmDeleteModal';
 
 const HIDE_BALANCES_KEY = 'financeManager.hideBalances';
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', Icon: LayoutDashboard },
   { id: 'transactions', label: 'Transactions', Icon: ReceiptText },
+  { id: 'categories', label: 'Categories', Icon: Tags },
   { id: 'recurring', label: 'Monthly', Icon: CalendarClock },
 ];
 
@@ -58,6 +72,10 @@ const VIEW_META = {
   transactions: {
     title: 'Transactions',
     subtitle: 'Full ledger history across all accounts and targets.',
+  },
+  categories: {
+    title: 'Categories',
+    subtitle: 'Organize spending and income with parent categories and subcategories.',
   },
   recurring: {
     title: 'Monthly Rules',
@@ -196,6 +214,8 @@ export default function Dashboard() {
 
   const [dashboardData, setDashboardData] = useState(null);
   const [transactions, setTransactions] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [availableIcons, setAvailableIcons] = useState([]);
   const [recurringRules, setRecurringRules] = useState([]);
   const [pendingRecurring, setPendingRecurring] = useState([]);
 
@@ -203,10 +223,16 @@ export default function Dashboard() {
   const [refreshingCurrency, setRefreshingCurrency] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [confirmingIds, setConfirmingIds] = useState(() => new Set());
+  const [mutatingCategoryIds, setMutatingCategoryIds] = useState(() => new Set());
 
   // Transactions filter state
   const [txSearch, setTxSearch] = useState('');
   const [txTypeFilter, setTxTypeFilter] = useState('ALL');
+  const [txCategoryFilter, setTxCategoryFilter] = useState('ALL');
+
+  // Categories view state
+  const [categoryTab, setCategoryTab] = useState('EXPENSE');
+  const [categoryScopeFilter, setCategoryScopeFilter] = useState('ALL');
 
   // Modal states
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -219,6 +245,17 @@ export default function Dashboard() {
   const [transactionPreset, setTransactionPreset] = useState(null);
 
   const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState(null);
+  const [categoryInitialParent, setCategoryInitialParent] = useState(null);
+  const [categoryInitialName, setCategoryInitialName] = useState('');
+  const [categoryModalDefaultType, setCategoryModalDefaultType] = useState('EXPENSE');
+  const pendingCategoryCreatedRef = useRef(null);
+
+  const [deleteTargetCategory, setDeleteTargetCategory] = useState(null);
+  const [deletingCategory, setDeletingCategory] = useState(false);
+  const [deleteCategoryError, setDeleteCategoryError] = useState('');
 
   const handleUnauthorized = useCallback(() => {
     clearAuthToken();
@@ -244,6 +281,20 @@ export default function Dashboard() {
     setTransactions(Array.isArray(data) ? data : []);
   }, []);
 
+  const loadCategories = useCallback(async () => {
+    const data = await apiRequest('/api/v1/finance/categories?includeHidden=true');
+    setCategories(Array.isArray(data) ? data : []);
+  }, []);
+
+  const loadCategoryIcons = useCallback(async () => {
+    try {
+      const data = await apiRequest('/api/v1/finance/categories/icons');
+      setAvailableIcons(Array.isArray(data) ? data : []);
+    } catch (err) {
+      if (err.unauthorized) throw err;
+    }
+  }, []);
+
   const loadRecurring = useCallback(async () => {
     const [rules, pending] = await Promise.all([
       apiRequest('/api/v1/finance/recurring'),
@@ -265,6 +316,8 @@ export default function Dashboard() {
         await Promise.all([
           loadDashboard(currency, { silent: true }),
           loadTransactions(),
+          loadCategories(),
+          loadCategoryIcons(),
           loadRecurring(),
         ]);
       } catch (err) {
@@ -278,7 +331,15 @@ export default function Dashboard() {
         setRefreshingCurrency(false);
       }
     },
-    [navigate, loadDashboard, loadTransactions, loadRecurring, handleUnauthorized]
+    [
+      navigate,
+      loadDashboard,
+      loadTransactions,
+      loadCategories,
+      loadCategoryIcons,
+      loadRecurring,
+      handleUnauthorized,
+    ]
   );
 
   useEffect(() => {
@@ -356,7 +417,7 @@ export default function Dashboard() {
   };
 
   const refreshAfterMutation = useCallback(
-    async (message, { refreshRecurring = false } = {}) => {
+    async (message, { refreshRecurring = false, refreshCategories = false } = {}) => {
       if (message) toastSuccess(message);
       try {
         const tasks = [
@@ -365,6 +426,9 @@ export default function Dashboard() {
         ];
         if (refreshRecurring) {
           tasks.push(loadRecurring());
+        }
+        if (refreshCategories) {
+          tasks.push(loadCategories());
         }
         await Promise.all(tasks);
       } catch (err) {
@@ -375,7 +439,16 @@ export default function Dashboard() {
         toastError(err.message || 'Data refreshed with an error.');
       }
     },
-    [baseCurrency, loadDashboard, loadTransactions, loadRecurring, handleUnauthorized, toastSuccess, toastError]
+    [
+      baseCurrency,
+      loadDashboard,
+      loadTransactions,
+      loadRecurring,
+      loadCategories,
+      handleUnauthorized,
+      toastSuccess,
+      toastError,
+    ]
   );
 
   // Derived collections & lookup maps
@@ -405,6 +478,144 @@ export default function Dashboard() {
     pendingRecurring.forEach((item) => set.add(item.ID));
     return set;
   }, [pendingRecurring]);
+
+  const categoryLookup = useMemo(() => buildCategoryLookup(categories), [categories]);
+  const visibleCategories = useMemo(() => filterVisibleCategories(categories), [categories]);
+
+  const visibleExpenseCategories = useMemo(
+    () => visibleCategories.filter((cat) => cat && cat.Type === 'EXPENSE' && !cat.ParentID),
+    [visibleCategories]
+  );
+
+  const visibleIncomeCategories = useMemo(
+    () => visibleCategories.filter((cat) => cat && cat.Type === 'INCOME' && !cat.ParentID),
+    [visibleCategories]
+  );
+
+  const tabRawCategories = useMemo(
+    () => categories.filter((cat) => cat && cat.Type === categoryTab && !cat.ParentID),
+    [categories, categoryTab]
+  );
+
+  const hiddenCount = useMemo(() => {
+    let count = 0;
+    for (const group of tabRawCategories) {
+      if (group.IsHidden) count += 1;
+      if (Array.isArray(group.Subcategories)) {
+        for (const sub of group.Subcategories) {
+          if (sub?.IsHidden) count += 1;
+        }
+      }
+    }
+    return count;
+  }, [tabRawCategories]);
+
+  const effectiveScopeFilter =
+    categoryScopeFilter === 'HIDDEN' && hiddenCount === 0 ? 'ALL' : categoryScopeFilter;
+
+  const activeCategoryGroups = useMemo(() => {
+    if (effectiveScopeFilter === 'HIDDEN') {
+      return tabRawCategories
+        .filter(
+          (group) =>
+            Boolean(group.IsHidden) ||
+            (Array.isArray(group.Subcategories) &&
+              group.Subcategories.some((sub) => Boolean(sub?.IsHidden)))
+        )
+        .map((group) => ({
+          ...group,
+          Subcategories: Array.isArray(group.Subcategories)
+            ? group.IsHidden
+              ? group.Subcategories
+              : group.Subcategories.filter((sub) => Boolean(sub?.IsHidden))
+            : [],
+        }));
+    }
+
+    const visibleForTab = tabRawCategories
+      .filter((group) => !group.IsHidden)
+      .map((group) => ({
+        ...group,
+        Subcategories: Array.isArray(group.Subcategories)
+          ? group.Subcategories.filter((sub) => sub && !sub.IsHidden)
+          : [],
+      }));
+
+    if (effectiveScopeFilter === 'COMMON') {
+      return visibleForTab
+        .filter((group) => getCategoryScope(group) === 'COMMON')
+        .map((group) => ({
+          ...group,
+          Subcategories: group.Subcategories.filter(
+            (sub) => getCategoryScope(sub) === 'COMMON'
+          ),
+        }));
+    }
+
+    if (effectiveScopeFilter === 'PERSONAL') {
+      return visibleForTab
+        .map((group) => {
+          if (getCategoryScope(group) === 'PERSONAL') {
+            return group;
+          }
+          const personalSubs = group.Subcategories.filter(
+            (sub) => getCategoryScope(sub) === 'PERSONAL'
+          );
+          if (personalSubs.length === 0) return null;
+          return {
+            ...group,
+            Subcategories: personalSubs,
+          };
+        })
+        .filter(Boolean);
+    }
+
+    return visibleForTab;
+  }, [tabRawCategories, effectiveScopeFilter]);
+
+  const categoryTxCounts = useMemo(() => {
+    const counts = new Map();
+    const bump = (id) => {
+      if (id == null) return;
+      counts.set(id, (counts.get(id) || 0) + 1);
+    };
+
+    for (const tx of transactions) {
+      const catId = tx.CategoryID ?? tx.Category?.ID ?? null;
+      if (catId == null) continue;
+      bump(catId);
+      const entry = categoryLookup.get(catId);
+      const parentId = entry?.parent?.ID ?? tx.Category?.ParentID ?? tx.Category?.Parent?.ID ?? null;
+      if (parentId != null && parentId !== catId) {
+        bump(parentId);
+      }
+    }
+    return counts;
+  }, [transactions, categoryLookup]);
+
+  const categoryFilterMatchIds = useMemo(() => {
+    if (txCategoryFilter === 'ALL' || txCategoryFilter === 'NONE') return null;
+    const selectedId = Number(txCategoryFilter);
+    if (!Number.isFinite(selectedId)) return null;
+
+    const matchIds = new Set([selectedId]);
+    const parent = categories.find((cat) => Number(cat.ID) === selectedId);
+    if (parent && Array.isArray(parent.Subcategories)) {
+      parent.Subcategories.forEach((sub) => {
+        if (sub?.ID != null) matchIds.add(Number(sub.ID));
+      });
+    }
+    return matchIds;
+  }, [txCategoryFilter, categories]);
+
+  const activeSubcategoryCount = useMemo(
+    () =>
+      activeCategoryGroups.reduce(
+        (sum, group) => sum + (Array.isArray(group.Subcategories) ? group.Subcategories.length : 0),
+        0
+      ),
+    [activeCategoryGroups]
+  );
 
   const totalActual = Number(dashboardData?.totalActualMoney) || 0;
   const totalAssigned = Number(dashboardData?.totalAssignedTargets) || 0;
@@ -436,18 +647,28 @@ export default function Dashboard() {
     const query = txSearch.trim().toLowerCase();
     return enrichedTransactions.filter(({ tx, meta }) => {
       if (txTypeFilter !== 'ALL' && tx.Type !== txTypeFilter) return false;
+
+      const txCatId = tx.CategoryID ?? tx.Category?.ID ?? null;
+      if (txCategoryFilter === 'NONE' && txCatId != null) return false;
+      if (categoryFilterMatchIds && (txCatId == null || !categoryFilterMatchIds.has(Number(txCatId)))) {
+        return false;
+      }
+
       if (!query) return true;
+      const catEntry = txCatId != null ? categoryLookup.get(txCatId) : null;
       const haystack = [
         tx.Description || '',
         meta.routeLabel || '',
         meta.badgeLabel || '',
         tx.Currency || '',
+        catEntry?.label || tx.Category?.Name || '',
+        catEntry?.parent?.Name || tx.Category?.Parent?.Name || '',
       ]
         .join(' ')
         .toLowerCase();
       return haystack.includes(query);
     });
-  }, [enrichedTransactions, txSearch, txTypeFilter]);
+  }, [enrichedTransactions, txSearch, txTypeFilter, txCategoryFilter, categoryFilterMatchIds, categoryLookup]);
 
   const recentTransactions = useMemo(
     () => enrichedTransactions.slice(0, 5),
@@ -478,6 +699,217 @@ export default function Dashboard() {
   const openNewTransaction = (preset = null) => {
     setTransactionPreset(preset);
     setTransactionModalOpen(true);
+  };
+
+  const openCreateCategory = (parent = null) => {
+    pendingCategoryCreatedRef.current = null;
+    setEditingCategory(null);
+    setCategoryInitialParent(parent);
+    setCategoryInitialName('');
+    setCategoryModalDefaultType(parent?.Type || categoryTab);
+    setCategoryModalOpen(true);
+  };
+
+  const openEditCategory = (category) => {
+    pendingCategoryCreatedRef.current = null;
+    setEditingCategory(category);
+    setCategoryInitialParent(null);
+    setCategoryInitialName('');
+    setCategoryModalDefaultType(category?.Type || categoryTab);
+    setCategoryModalOpen(true);
+  };
+
+  const handleRequestCreateCategory = useCallback(
+    ({ type, parent = null, initialName = '', onCreated = null } = {}) => {
+      pendingCategoryCreatedRef.current = onCreated;
+      setEditingCategory(null);
+      setCategoryInitialParent(parent);
+      setCategoryInitialName(initialName || '');
+      setCategoryModalDefaultType(type === 'INCOME' ? 'INCOME' : 'EXPENSE');
+      setCategoryModalOpen(true);
+    },
+    []
+  );
+
+  const handleCloseCategoryModal = useCallback(() => {
+    setCategoryModalOpen(false);
+    pendingCategoryCreatedRef.current = null;
+    setCategoryInitialName('');
+  }, []);
+
+  const isCategoryModalStacked = transactionModalOpen || recurringModalOpen;
+
+  const handleCategorySaved = useCallback(
+    async (savedCat, msg) => {
+      const onCreated = pendingCategoryCreatedRef.current;
+      pendingCategoryCreatedRef.current = null;
+
+      if (isCategoryModalStacked) {
+        if (msg) toastSuccess(msg);
+        try {
+          await loadCategories();
+          onCreated?.(savedCat);
+        } catch (err) {
+          if (err.unauthorized) {
+            handleUnauthorized();
+            return;
+          }
+          onCreated?.(savedCat);
+          toastError(err.message || 'Unable to refresh categories.');
+        }
+        return;
+      }
+
+      onCreated?.(savedCat);
+      await refreshAfterMutation(msg, {
+        refreshCategories: true,
+        refreshRecurring: true,
+      });
+    },
+    [
+      isCategoryModalStacked,
+      loadCategories,
+      refreshAfterMutation,
+      handleUnauthorized,
+      toastSuccess,
+      toastError,
+    ]
+  );
+
+  const handleResetCommonCategory = async (cat) => {
+    if (!cat?.ID) return;
+    setMutatingCategoryIds((prev) => {
+      const next = new Set(prev);
+      next.add(cat.ID);
+      return next;
+    });
+
+    try {
+      const updated = await apiRequest(`/api/v1/finance/categories/${cat.ID}`, {
+        method: 'PATCH',
+        body: { resetDefault: true },
+      });
+      await refreshAfterMutation(
+        `Restored "${updated?.Name || cat.DefaultName || cat.Name}" to default.`,
+        { refreshCategories: true, refreshRecurring: true }
+      );
+    } catch (err) {
+      if (err.unauthorized) {
+        handleUnauthorized();
+        return;
+      }
+      toastError(err.message || 'Unable to reset category.');
+    } finally {
+      setMutatingCategoryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cat.ID);
+        return next;
+      });
+    }
+  };
+
+  const handleRestoreHiddenCategory = async (cat) => {
+    if (!cat?.ID) return;
+    setMutatingCategoryIds((prev) => {
+      const next = new Set(prev);
+      next.add(cat.ID);
+      return next;
+    });
+
+    try {
+      await apiRequest(`/api/v1/finance/categories/${cat.ID}`, {
+        method: 'PATCH',
+        body: { isHidden: false },
+      });
+      await refreshAfterMutation(`Restored "${cat.Name}".`, {
+        refreshCategories: true,
+        refreshRecurring: true,
+      });
+    } catch (err) {
+      if (err.unauthorized) {
+        handleUnauthorized();
+        return;
+      }
+      toastError(err.message || 'Unable to restore category.');
+    } finally {
+      setMutatingCategoryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(cat.ID);
+        return next;
+      });
+    }
+  };
+
+  const openDeleteCategory = (category) => {
+    setDeleteCategoryError('');
+    setDeleteTargetCategory(category);
+  };
+
+  const isDeletingCommonCategory =
+    Boolean(deleteTargetCategory) && getCategoryScope(deleteTargetCategory) === 'COMMON';
+
+  const handleConfirmDeleteCategory = async () => {
+    if (!deleteTargetCategory) return;
+    setDeletingCategory(true);
+    setDeleteCategoryError('');
+
+    const deletedName = deleteTargetCategory.Name || 'category';
+    const isCommonTarget = getCategoryScope(deleteTargetCategory) === 'COMMON';
+    const deletedIds = new Set([Number(deleteTargetCategory.ID)]);
+    if (Array.isArray(deleteTargetCategory.Subcategories)) {
+      deleteTargetCategory.Subcategories.forEach((sub) => {
+        if (sub?.ID != null) deletedIds.add(Number(sub.ID));
+      });
+    }
+
+    try {
+      const res = await apiRequest(`/api/v1/finance/categories/${deleteTargetCategory.ID}`, {
+        method: 'DELETE',
+      });
+      const wasHidden = res?.action === 'hidden' || isCommonTarget;
+
+      if (txCategoryFilter !== 'ALL' && txCategoryFilter !== 'NONE' && deletedIds.has(Number(txCategoryFilter))) {
+        setTxCategoryFilter('ALL');
+      }
+
+      setDeleteTargetCategory(null);
+      await refreshAfterMutation(
+        wasHidden ? `Hid "${deletedName}".` : `Deleted "${deletedName}".`,
+        {
+          refreshRecurring: true,
+          refreshCategories: true,
+        }
+      );
+    } catch (err) {
+      if (err.unauthorized) {
+        setDeleteTargetCategory(null);
+        handleUnauthorized();
+        return;
+      }
+      setDeleteCategoryError(
+        err.message || (isCommonTarget ? 'Unable to hide category.' : 'Unable to delete category.')
+      );
+    } finally {
+      setDeletingCategory(false);
+    }
+  };
+
+  const renderScopeTag = (cat) => {
+    const scope = getCategoryScope(cat);
+    if (scope === 'PERSONAL') {
+      return <span className="scope-tag scope-tag-personal">Personal</span>;
+    }
+    if (cat?.IsCustomized) {
+      return (
+        <span
+          className="scope-tag scope-tag-custom"
+          title={cat.DefaultName ? `Default: ${cat.DefaultName}` : ''}
+        >
+          Customized
+        </span>
+      );
+    }
+    return <span className="scope-tag scope-tag-common">Common</span>;
   };
 
   const currentViewMeta = VIEW_META[activeView] || VIEW_META.overview;
@@ -578,6 +1010,16 @@ export default function Dashboard() {
               <Plus size={16} />
               New Transaction
             </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-icon mobile-signout-btn"
+              onClick={handleLogout}
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              <LogOut size={16} />
+            </button>
           </div>
         </header>
 
@@ -653,6 +1095,12 @@ export default function Dashboard() {
                                   <span className={`badge ${isIncome ? 'badge-emerald' : 'badge-rose'}`}>
                                     {isIncome ? 'Income' : 'Expense'}
                                   </span>
+                                  <CategoryBadge
+                                    categoryId={item.CategoryID}
+                                    categoryObject={item.Category}
+                                    lookup={categoryLookup}
+                                    compact
+                                  />
                                 </div>
                                 <span className="entity-sub">
                                   {acc ? acc.Name : 'Scheduled rule'} · Due {getOrdinalDay(item.DayOfMonth)} of month
@@ -1049,7 +1497,17 @@ export default function Dashboard() {
                                 <td style={{ color: 'var(--text-main)', fontWeight: 500 }}>
                                   {tx.Description || '—'}
                                 </td>
-                                <td>{meta.routeLabel}</td>
+                                <td>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
+                                    <span>{meta.routeLabel}</span>
+                                    <CategoryBadge
+                                      categoryId={tx.CategoryID}
+                                      categoryObject={tx.Category}
+                                      lookup={categoryLookup}
+                                      compact
+                                    />
+                                  </div>
+                                </td>
                                 <td className={`amount-cell ${meta.amountClass}`}>
                                   {formatMoney(meta.signedAmount, tx.Currency, {
                                     showSign: meta.showSign,
@@ -1117,6 +1575,49 @@ export default function Dashboard() {
                       </button>
                     ))}
                   </div>
+
+                  <select
+                    className="select"
+                    value={txCategoryFilter}
+                    onChange={(event) => setTxCategoryFilter(event.target.value)}
+                    aria-label="Filter by category"
+                    style={{ width: 'auto', minWidth: 190, maxWidth: 260 }}
+                  >
+                    <option value="ALL">All Categories</option>
+                    <option value="NONE">Uncategorized</option>
+                    {visibleExpenseCategories.length > 0 && (
+                      <optgroup label="Expense">
+                        {visibleExpenseCategories.flatMap((parent) => [
+                          <option key={`cat-${parent.ID}`} value={parent.ID}>
+                            {parent.Name}
+                          </option>,
+                          ...(Array.isArray(parent.Subcategories)
+                            ? parent.Subcategories.map((sub) => (
+                                <option key={`cat-${sub.ID}`} value={sub.ID}>
+                                  {`\u00A0\u00A0↳ ${sub.Name}`}
+                                </option>
+                              ))
+                            : []),
+                        ])}
+                      </optgroup>
+                    )}
+                    {visibleIncomeCategories.length > 0 && (
+                      <optgroup label="Income">
+                        {visibleIncomeCategories.flatMap((parent) => [
+                          <option key={`cat-${parent.ID}`} value={parent.ID}>
+                            {parent.Name}
+                          </option>,
+                          ...(Array.isArray(parent.Subcategories)
+                            ? parent.Subcategories.map((sub) => (
+                                <option key={`cat-${sub.ID}`} value={sub.ID}>
+                                  {`\u00A0\u00A0↳ ${sub.Name}`}
+                                </option>
+                              ))
+                            : []),
+                        ])}
+                      </optgroup>
+                    )}
+                  </select>
                 </div>
 
                 {filteredTransactions.length === 0 ? (
@@ -1128,7 +1629,7 @@ export default function Dashboard() {
                     <p>
                       {transactions.length === 0
                         ? 'Your ledger entries will appear here as you record income, expenses, and transfers.'
-                        : 'Try clearing your search query or switching the type filter.'}
+                        : 'Try clearing your search query or adjusting the type and category filters.'}
                     </p>
                     {transactions.length > 0 ? (
                       <button
@@ -1137,6 +1638,7 @@ export default function Dashboard() {
                         onClick={() => {
                           setTxSearch('');
                           setTxTypeFilter('ALL');
+                          setTxCategoryFilter('ALL');
                         }}
                       >
                         Clear Filters
@@ -1159,6 +1661,7 @@ export default function Dashboard() {
                         <tr>
                           <th>Date</th>
                           <th>Type</th>
+                          <th>Category</th>
                           <th>Description</th>
                           <th>Account / Target</th>
                           <th className="amount-cell">Amount</th>
@@ -1167,6 +1670,8 @@ export default function Dashboard() {
                       <tbody>
                         {filteredTransactions.map(({ tx, meta }) => {
                           const BadgeIcon = meta.BadgeIcon;
+                          const supportsCategory = tx.Type === 'INCOME' || tx.Type === 'EXPENSE';
+                          const hasCategory = Boolean(tx.CategoryID || tx.Category?.ID);
                           return (
                             <tr key={tx.ID}>
                               <td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
@@ -1177,6 +1682,18 @@ export default function Dashboard() {
                                   <BadgeIcon size={11} />
                                   {meta.badgeLabel}
                                 </span>
+                              </td>
+                              <td>
+                                {supportsCategory || hasCategory ? (
+                                  <CategoryBadge
+                                    categoryId={tx.CategoryID}
+                                    categoryObject={tx.Category}
+                                    lookup={categoryLookup}
+                                    showEmpty={supportsCategory}
+                                  />
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
                               </td>
                               <td style={{ color: 'var(--text-main)', fontWeight: 500 }}>
                                 {tx.Description || '—'}
@@ -1196,6 +1713,375 @@ export default function Dashboard() {
                   </div>
                 )}
               </section>
+            )}
+
+            {/* ====================== CATEGORIES VIEW ====================== */}
+            {activeView === 'categories' && (
+              <div className="animate-fade-in">
+                <div className="category-toolbar">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <div className="segmented-control" role="tablist" aria-label="Category type">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={categoryTab === 'EXPENSE'}
+                        className={`segmented-btn ${categoryTab === 'EXPENSE' ? 'active' : ''}`}
+                        onClick={() => setCategoryTab('EXPENSE')}
+                      >
+                        <ArrowUpRight size={14} />
+                        Expense
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={categoryTab === 'INCOME'}
+                        className={`segmented-btn ${categoryTab === 'INCOME' ? 'active' : ''}`}
+                        onClick={() => setCategoryTab('INCOME')}
+                      >
+                        <ArrowDownLeft size={14} />
+                        Income
+                      </button>
+                    </div>
+
+                    <div className="icon-group-pills" role="tablist" aria-label="Filter categories by scope">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveScopeFilter === 'ALL'}
+                        className={`icon-group-pill ${effectiveScopeFilter === 'ALL' ? 'active' : ''}`}
+                        onClick={() => setCategoryScopeFilter('ALL')}
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveScopeFilter === 'COMMON'}
+                        className={`icon-group-pill ${effectiveScopeFilter === 'COMMON' ? 'active' : ''}`}
+                        onClick={() => setCategoryScopeFilter('COMMON')}
+                      >
+                        Common
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveScopeFilter === 'PERSONAL'}
+                        className={`icon-group-pill ${effectiveScopeFilter === 'PERSONAL' ? 'active' : ''}`}
+                        onClick={() => setCategoryScopeFilter('PERSONAL')}
+                      >
+                        Personal
+                      </button>
+                      {hiddenCount > 0 && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveScopeFilter === 'HIDDEN'}
+                          className={`icon-group-pill ${effectiveScopeFilter === 'HIDDEN' ? 'active' : ''}`}
+                          onClick={() => setCategoryScopeFilter('HIDDEN')}
+                        >
+                          Hidden ({hiddenCount})
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-muted tabular-nums" style={{ fontSize: '0.8125rem' }}>
+                      {activeCategoryGroups.length}{' '}
+                      {activeCategoryGroups.length === 1 ? 'category' : 'categories'} ·{' '}
+                      {activeSubcategoryCount}{' '}
+                      {activeSubcategoryCount === 1 ? 'subcategory' : 'subcategories'}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => openCreateCategory(null)}
+                  >
+                    <Plus size={14} />
+                    New Category
+                  </button>
+                </div>
+
+                {activeCategoryGroups.length === 0 ? (
+                  <section className="glass-card">
+                    <div className="empty-state">
+                      <span className="empty-state-icon">
+                        <Tags size={22} />
+                      </span>
+                      <h3>
+                        {effectiveScopeFilter === 'PERSONAL'
+                          ? `No personal ${categoryTab === 'INCOME' ? 'income' : 'expense'} categories yet`
+                          : effectiveScopeFilter === 'COMMON'
+                            ? `No common ${categoryTab === 'INCOME' ? 'income' : 'expense'} categories visible`
+                            : `No ${categoryTab === 'INCOME' ? 'income' : 'expense'} categories yet`}
+                      </h3>
+                      <p>
+                        {effectiveScopeFilter === 'COMMON' && hiddenCount > 0
+                          ? 'Your common categories are currently hidden. Switch to the Hidden filter to restore them.'
+                          : `Create a personal category to classify your ${
+                              categoryTab === 'INCOME' ? 'income' : 'spending'
+                            } and unlock cleaner filtering across your ledger.`}
+                      </p>
+                      {effectiveScopeFilter === 'COMMON' && hiddenCount > 0 ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setCategoryScopeFilter('HIDDEN')}
+                        >
+                          View Hidden ({hiddenCount})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => openCreateCategory(null)}
+                        >
+                          <Plus size={14} />
+                          New Category
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                ) : (
+                  <div className="category-groups-grid">
+                    {activeCategoryGroups.map((group) => {
+                      const GroupIcon = getCategoryIcon(group.Icon);
+                      const groupTone = getCategoryToneClass(group.Color);
+                      const subcategories = Array.isArray(group.Subcategories) ? group.Subcategories : [];
+                      const groupTxCount = categoryTxCounts.get(group.ID) || 0;
+                      const isGroupCommon = getCategoryScope(group) === 'COMMON';
+                      const isGroupMutating = mutatingCategoryIds.has(group.ID);
+                      const isViewingHidden = effectiveScopeFilter === 'HIDDEN';
+
+                      return (
+                        <article key={group.ID} className="category-group-card">
+                          <div className="category-group-header">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem', minWidth: 0, flex: 1 }}>
+                              <span
+                                className={`category-avatar ${groupTone}`}
+                                aria-hidden="true"
+                                style={group.IsHidden ? { opacity: 0.65 } : undefined}
+                              >
+                                <GroupIcon size={19} />
+                              </span>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                  <h2
+                                    className="card-title"
+                                    style={{
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                    title={group.Name}
+                                  >
+                                    {group.Name}
+                                  </h2>
+                                  {renderScopeTag(group)}
+                                </div>
+                                <div className="category-group-meta">
+                                  {isViewingHidden && !group.IsHidden ? (
+                                    <>
+                                      Active group · {subcategories.length} hidden{' '}
+                                      {subcategories.length === 1 ? 'subcategory' : 'subcategories'}
+                                    </>
+                                  ) : (
+                                    <>
+                                      {subcategories.length}{' '}
+                                      {subcategories.length === 1 ? 'subcategory' : 'subcategories'} ·{' '}
+                                      {groupTxCount} {groupTxCount === 1 ? 'txn' : 'txns'}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="category-group-actions">
+                              {isViewingHidden ? (
+                                group.IsHidden ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => handleRestoreHiddenCategory(group)}
+                                    disabled={isGroupMutating}
+                                    title={`Restore ${group.Name}`}
+                                  >
+                                    {isGroupMutating ? (
+                                      <Loader2 size={13} className="animate-spin" />
+                                    ) : (
+                                      <Eye size={13} />
+                                    )}
+                                    Restore
+                                  </button>
+                                ) : null
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => openCreateCategory(group)}
+                                    title={`Add personal subcategory under ${group.Name}`}
+                                  >
+                                    <Plus size={13} />
+                                    Sub
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon btn-sm"
+                                    onClick={() => openEditCategory(group)}
+                                    aria-label={isGroupCommon ? `Customize ${group.Name}` : `Edit ${group.Name}`}
+                                    title={isGroupCommon ? `Customize ${group.Name}` : `Edit ${group.Name}`}
+                                  >
+                                    <Pencil size={14} />
+                                  </button>
+                                  {isGroupCommon && group.IsCustomized && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-icon btn-sm"
+                                      onClick={() => handleResetCommonCategory(group)}
+                                      disabled={isGroupMutating}
+                                      aria-label={`Reset ${group.Name} to default`}
+                                      title="Reset to default"
+                                    >
+                                      {isGroupMutating ? (
+                                        <Loader2 size={14} className="animate-spin" />
+                                      ) : (
+                                        <RotateCcw size={14} />
+                                      )}
+                                    </button>
+                                  )}
+                                  {isGroupCommon ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-icon btn-sm"
+                                      onClick={() => openDeleteCategory(group)}
+                                      aria-label={`Hide ${group.Name}`}
+                                      title="Hide common category"
+                                    >
+                                      <EyeOff size={14} />
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn btn-danger-ghost btn-icon btn-sm"
+                                      onClick={() => openDeleteCategory(group)}
+                                      aria-label={`Delete ${group.Name}`}
+                                      title={`Delete ${group.Name}`}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {subcategories.length > 0 && (
+                            <div className="subcategory-list" aria-label={`${group.Name} subcategories`}>
+                              {subcategories.map((sub) => {
+                                const SubIcon = getCategoryIcon(sub.Icon || group.Icon);
+                                const subTone = getCategoryToneClass(sub.Color || group.Color);
+                                const subTxCount = categoryTxCounts.get(sub.ID) || 0;
+                                const isSubCommon = getCategoryScope(sub) === 'COMMON';
+                                const isSubMutating = mutatingCategoryIds.has(sub.ID);
+
+                                return (
+                                  <div key={sub.ID} className="subcategory-pill">
+                                    <div className={`subcategory-pill-main ${subTone}`} title={sub.Name}>
+                                      <SubIcon size={14} aria-hidden="true" />
+                                      <span>{sub.Name}</span>
+                                      {renderScopeTag(sub)}
+                                      {subTxCount > 0 && (
+                                        <span className="text-muted tabular-nums" style={{ fontSize: '0.7rem', flexShrink: 0 }}>
+                                          {subTxCount}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {isViewingHidden ? (
+                                      sub.IsHidden ? (
+                                        <div className="subcategory-pill-actions">
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            onClick={() => handleRestoreHiddenCategory(sub)}
+                                            disabled={isSubMutating}
+                                            style={{ height: 26, padding: '0 0.5rem', fontSize: '0.75rem' }}
+                                            title={`Restore ${sub.Name}`}
+                                          >
+                                            {isSubMutating ? (
+                                              <Loader2 size={12} className="animate-spin" />
+                                            ) : (
+                                              <Eye size={12} />
+                                            )}
+                                            Restore
+                                          </button>
+                                        </div>
+                                      ) : null
+                                    ) : (
+                                      <div className="subcategory-pill-actions">
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost btn-icon btn-sm"
+                                          onClick={() => openEditCategory(sub)}
+                                          aria-label={isSubCommon ? `Customize ${sub.Name}` : `Edit ${sub.Name}`}
+                                          title={isSubCommon ? `Customize ${sub.Name}` : `Edit ${sub.Name}`}
+                                          style={{ width: 26, height: 26 }}
+                                        >
+                                          <Pencil size={12} />
+                                        </button>
+                                        {isSubCommon && sub.IsCustomized && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-icon btn-sm"
+                                            onClick={() => handleResetCommonCategory(sub)}
+                                            disabled={isSubMutating}
+                                            aria-label={`Reset ${sub.Name} to default`}
+                                            title="Reset to default"
+                                            style={{ width: 26, height: 26 }}
+                                          >
+                                            {isSubMutating ? (
+                                              <Loader2 size={12} className="animate-spin" />
+                                            ) : (
+                                              <RotateCcw size={12} />
+                                            )}
+                                          </button>
+                                        )}
+                                        {isSubCommon ? (
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-icon btn-sm"
+                                            onClick={() => openDeleteCategory(sub)}
+                                            aria-label={`Hide ${sub.Name}`}
+                                            title="Hide common category"
+                                            style={{ width: 26, height: 26 }}
+                                          >
+                                            <EyeOff size={12} />
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            className="btn btn-danger-ghost btn-icon btn-sm"
+                                            onClick={() => openDeleteCategory(sub)}
+                                            aria-label={`Delete ${sub.Name}`}
+                                            title={`Delete ${sub.Name}`}
+                                            style={{ width: 26, height: 26 }}
+                                          >
+                                            <Trash2 size={12} />
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* ====================== RECURRING VIEW ====================== */}
@@ -1239,6 +2125,12 @@ export default function Dashboard() {
                                   <span className={`badge ${isIncome ? 'badge-emerald' : 'badge-rose'}`}>
                                     {isIncome ? 'Income' : 'Expense'}
                                   </span>
+                                  <CategoryBadge
+                                    categoryId={item.CategoryID}
+                                    categoryObject={item.Category}
+                                    lookup={categoryLookup}
+                                    compact
+                                  />
                                 </div>
                                 <span className="entity-sub">
                                   {acc ? acc.Name : 'Scheduled rule'} · Day {item.DayOfMonth}
@@ -1340,6 +2232,11 @@ export default function Dashboard() {
                                   <span className={`badge ${isIncome ? 'badge-emerald' : 'badge-rose'}`}>
                                     {isIncome ? 'Income' : 'Expense'}
                                   </span>
+                                  <CategoryBadge
+                                    categoryId={rule.CategoryID}
+                                    categoryObject={rule.Category}
+                                    lookup={categoryLookup}
+                                  />
                                   {rule.IsActive === false && (
                                     <span className="badge badge-neutral">Paused</span>
                                   )}
@@ -1413,15 +2310,6 @@ export default function Dashboard() {
             )}
           </button>
         ))}
-        <button
-          type="button"
-          className="mobile-nav-item"
-          onClick={handleLogout}
-          aria-label="Sign out"
-        >
-          <LogOut size={20} />
-          <span>Sign Out</span>
-        </button>
       </nav>
 
       {/* State-Isolated Modals */}
@@ -1448,8 +2336,10 @@ export default function Dashboard() {
         onClose={() => setTransactionModalOpen(false)}
         accounts={accounts}
         targets={targets}
+        categories={visibleCategories}
         defaultCurrency={baseCurrency}
         initialPreset={transactionPreset}
+        onRequestCreateCategory={handleRequestCreateCategory}
         onSaved={(msg) => refreshAfterMutation(msg)}
         onUnauthorized={handleUnauthorized}
       />
@@ -1458,9 +2348,57 @@ export default function Dashboard() {
         isOpen={recurringModalOpen}
         onClose={() => setRecurringModalOpen(false)}
         accounts={accounts}
+        categories={visibleCategories}
         defaultCurrency={baseCurrency}
+        onRequestCreateCategory={handleRequestCreateCategory}
         onSaved={(msg) => refreshAfterMutation(msg, { refreshRecurring: true })}
         onUnauthorized={handleUnauthorized}
+      />
+
+      <CategoryModal
+        isOpen={categoryModalOpen}
+        onClose={handleCloseCategoryModal}
+        categories={categories}
+        availableIcons={availableIcons}
+        editingCategory={editingCategory}
+        initialParent={categoryInitialParent}
+        initialName={categoryInitialName}
+        defaultType={categoryModalDefaultType}
+        stacked={isCategoryModalStacked}
+        onSaved={handleCategorySaved}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(deleteTargetCategory)}
+        onClose={() => {
+          if (!deletingCategory) {
+            setDeleteTargetCategory(null);
+            setDeleteCategoryError('');
+          }
+        }}
+        title={
+          isDeletingCommonCategory
+            ? 'Hide Common Category'
+            : deleteTargetCategory?.Subcategories?.length > 0
+              ? `Delete "${deleteTargetCategory.Name}" and subcategories?`
+              : `Delete "${deleteTargetCategory?.Name || 'category'}"?`
+        }
+        message={
+          isDeletingCommonCategory
+            ? `Hides "${deleteTargetCategory?.Name || 'this common category'}" from your pickers. You can restore it anytime from the Hidden filter.`
+            : deleteTargetCategory?.Subcategories?.length > 0
+              ? `This removes "${deleteTargetCategory.Name}" and its ${deleteTargetCategory.Subcategories.length} ${
+                  deleteTargetCategory.Subcategories.length === 1 ? 'subcategory' : 'subcategories'
+                }. Past transactions and monthly rules will be preserved as Uncategorized.`
+              : `This removes "${deleteTargetCategory?.Name || 'this category'}". Past transactions and monthly rules using it will be preserved as Uncategorized.`
+        }
+        confirmLabel={isDeletingCommonCategory ? 'Hide Category' : 'Delete Category'}
+        loadingLabel={isDeletingCommonCategory ? 'Hiding…' : 'Deleting…'}
+        variant={isDeletingCommonCategory ? 'neutral' : 'danger'}
+        loading={deletingCategory}
+        error={deleteCategoryError}
+        onConfirm={handleConfirmDeleteCategory}
       />
 
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
